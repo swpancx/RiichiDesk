@@ -11,6 +11,8 @@ public partial class Frame {
         // the previous tick's inferred groups, riichi flags or remembered river.
         var copy=(Frame)MemberwiseClone();
         copy.Riichi=(bool[])Riichi.Clone();
+        copy.NotPon=NotPon.ToList();
+        copy.FaintPon=FaintPon.ToList();
         return copy;
     }
     internal void RecordRecovery(string message){
@@ -26,6 +28,7 @@ public partial class Frame {
         if(!Valid&&Row.Count!=0){
             var rejected=Row.Select((t,i)=>t.Accepted?"":(i+1).ToString()).Where(s=>s!="");
             detail+=" 副露组="+Open+" 未通过手牌位="+string.Join(",",rejected);
+            if(!Row[0].Accepted)detail+=" 手牌起点="+string.Join(",",Row.Take(2).Select(t=>t.Face.X+"."+t.Face.Width));
         }
         var counts=Known;
         for(int i=0;i<counts.Length;i++)if(counts[i]>4){
@@ -41,6 +44,27 @@ public partial class Frame {
 public partial class TablePilot {
     Frame lastOpen;
     int pendingCalled=-1;
+    bool pendingUnknownPon;
+    // The sidebar sometimes joins the left end of an otherwise regular
+    // waiting hand. This cannot authorize a discard. Re-read every meld
+    // from the current capture before accepting the shorter row.
+    internal static Frame WaitingRow(Frame f,Size size){
+        if(f.Open!=0||f.Row.Count<5||f.Row.Count>11||f.Row.Count%3!=2||
+           f.Row[0].Accepted||f.Row.Skip(1).Any(t=>!t.Accepted||t.Disabled))return null;
+        var v=ButtonReader.Viewport(size);
+        var first=f.Row[1].Face;
+        if(first.Width<16||f.Row[0].Face.Left-v.X>=v.Width*.091||
+           first.Left-v.X<v.Width*.095||first.Left-v.X>v.Width*.136)return null;
+        for(int i=2;i<f.Row.Count;i++){
+            var a=f.Row[i-1];var b=f.Row[i];
+            if(Math.Abs(b.Face.Left-a.Face.Right)>first.Width*.115||
+               Math.Abs(b.Face.Bottom-first.Bottom)>first.Width*.12||
+               Tiles.Base(a.Id)>Tiles.Base(b.Id))return null;
+        }
+        var shorter=f.ForTick();shorter.Row=f.Row.Skip(1).ToList();
+        shorter.RecordRecovery("左侧边栏与手牌分离");
+        return shorter;
+    }
     static bool CompatibleTable(Frame a,Frame b){
         return a!=null&&a.Valid&&!a.Replay&&
             (a.ObservedWall<0||b.ObservedWall<0||b.ObservedWall<=a.ObservedWall)&&
@@ -51,6 +75,17 @@ public partial class TablePilot {
     // corroborate the groups and supply every selectable tile rectangle.
     List<TileGroup> ExpectedGroups(Frame f,Size size){
         int needed=(14-f.Row.Count)/3;
+        if(CompatibleTable(beforeCall,f)&&beforeCall.Waiting&&beforeCall.Open+1==needed&&
+           pendingSLPair==null&&pendingCalled<0&&pendingUnknownPon&&
+           DateTime.UtcNow<=pendingUntil&&size==pendingBounds.Size&&beforeCall.Row.Count==f.Row.Count+2){
+            var removed=beforeCall.Ids.ToList();
+            if(f.Ids.All(id=>removed.Remove(id))&&removed.Count==2&&Tiles.Base(removed[0])==Tiles.Base(removed[1])){
+                int kind=Tiles.Base(removed[0]);
+                // The third five may be red. Require a direct reading in that case.
+                if(kind>=27||kind%9!=4||removed.Any(id=>id>=34))
+                    return beforeCall.Groups.Concat(new[]{new TileGroup{Called=kind,Ids=removed.Concat(new[]{kind}).ToArray()}}).ToList();
+            }
+        }
         if(CompatibleTable(beforeCall,f)&&beforeCall.Waiting&&beforeCall.Open+1==needed&&
             pendingSLPair!=null&&pendingSLPair.Length==2&&pendingCalled>=0&&
             DateTime.UtcNow<=pendingUntil&&size==pendingBounds.Size){
@@ -81,6 +116,11 @@ public partial class Vision {
             if(LegalGroup(ids))return new TileGroup{Called=side.Id,Ids=ids};
         }
         int id=upright[0].Id;
+        // Two dim but well-separated identical readings plus a clear
+        // rotated tile. Never infer a red five from a normal five.
+        if(side.Accepted&&side.Id==id&&id>=0&&id<34&&(id>=27||id%9!=4)&&
+            upright.All(t=>t.Id==id&&t.Error<.215&&t.Margin>.050))
+            return new TileGroup{Called=id,Ids=new[]{id,id,id}};
         if(!upright.All(t=>t.Accepted&&t.Id==id)||id>=34||id<27&&id%9==4||
             !Supports(side,id)||side.Error>.26)return null;
         return new TileGroup{Called=id,Ids=new[]{id,id,id}};

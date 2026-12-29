@@ -1,9 +1,9 @@
 {
-  "tag": "v3.0",
+  "tag": "v3.1",
   "sl": true,
   "models": true,
   "temporal": false,
-  "sha256": "a0e1b33cbfae4c778f1f9d0362743be97e9fda9329bc87856d7a681191d100e1",
+  "sha256": "d0484786b23f245c268b22a8dd8d76d4e33cffc7e203d81626804dd73114e338",
   "sources": [
     "src/Release.cs",
     "src/Desktop.cs",
@@ -20,12 +20,16 @@
     "src/client/Diagnostics.cs",
     "src/client/DrawReview.cs",
     "src/client/HandAnalysis.cs",
+    "src/client/KanReview.cs",
+    "src/client/MatchLoop.cs",
     "src/client/ModelView.cs",
+    "src/client/OfferContrast.cs",
     "src/client/OfferVision.cs",
     "src/client/Pilot.cs",
     "src/client/PonEnds.cs",
     "src/client/Recovery.cs",
     "src/client/Response.cs",
+    "src/client/RouteReader.cs",
     "src/client/SlPilot.cs",
     "src/client/Vision.cs"
   ],
@@ -45,7 +49,8 @@
     "assets/abort-button.png,abort-button.png",
     "assets/action-atlas.png,action-atlas.png",
     "assets/flat-atlas.png,flat-atlas.png",
-    "assets/prompt-atlas.png,prompt-atlas.png"
+    "assets/prompt-atlas.png,prompt-atlas.png",
+    "assets/route.dat,RiichiDesk.route.dat"
   ],
   "libs": [
     "System.Drawing.dll",

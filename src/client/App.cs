@@ -52,7 +52,7 @@ sealed class TableHint : Form {
 public partial class Desk : Form {
     static readonly Color Paper=Color.FromArgb(247,247,241), Ink=Color.FromArgb(29,46,38),
         Green=Color.FromArgb(28,95,70), Muted=Color.FromArgb(80,99,87), Line=Color.FromArgb(217,224,214);
-    readonly Vision vision=new Vision();readonly Strategy strategy=new Strategy();
+    readonly Vision vision=new Vision();readonly Strategy strategy=new Strategy{OpeningPolicy=OpeningPreference.Abort};
     readonly ButtonReader buttonReader=new ButtonReader();
     readonly SceneReader scenes=new SceneReader();
     readonly RiverLedger rivers=new RiverLedger();
@@ -62,10 +62,8 @@ public partial class Desk : Form {
     readonly PictureBox strip=new PictureBox();
     readonly ListView table=new ListView();
     readonly Timer timer=new Timer();readonly Bitmap atlas=Vision.Asset("atlas.png");
-    readonly Button simulate=new Button();
-    readonly ComboBox pick=new ComboBox();
     Frame current=new Frame();List<Choice> choices=new List<Choice>();
-    IntPtr target,lastOffered;DateTime nextSearch;bool running,automatic,binding,hotkey,switchOnly;
+    IntPtr target,lastOffered;DateTime nextSearch;bool running,automatic,binding,hotkey;
     string lastKey="",recentOffer="";Rectangle lastBounds;bool resetKey,interrupted,resumeAuto;
     public string LogFolder;DateTime lastSample,attachUntil;
     readonly Queue<string> decisions=new Queue<string>();
@@ -111,25 +109,17 @@ public partial class Desk : Form {
         ClientSize=new Size(980,680);MinimumSize=new Size(940,675);StartPosition=FormStartPosition.CenterScreen;
         var title=new Label();LabelAt(title,Text,26,15,334,45,19,true);
         SetupDiagnostics();
-        AddButton("只开自动和牌",490,22,136,delegate{Arm(true,true);},false);
+        AddButton("自动连打",490,22,126,delegate{Arm(true,true);},true);
+        var route=new Label();LabelAt(route,"金之间 · 四人南    /    F8 停止",631,30,275,28,10,true);
+        route.ForeColor=Green;
         AddButton("出牌记录",774,64,136,ShowDecisions,false);
-        var policyLabel=new Label();LabelAt(policyLabel,"九种九牌",640,32,80,28,11,true);
-        var policy=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};policy.SetBounds(726,30,184,29);
-        policy.Items.AddRange(new object[]{"按起手选择","优先流局","优先做国士无双"});policy.SelectedIndex=0;Controls.Add(policy);
-        policy.SelectedIndexChanged+=delegate{
-            strategy.OpeningPolicy=(OpeningPreference)policy.SelectedIndex;
-            if(current.Valid)ShowFrame(current,"九种九牌策略已更新",null);
-        };
         SetupSL();
         AddButton("导入截图",28,108,105,delegate{OpenFile();},true);
         AddButton("观察窗口",142,108,105,delegate{Arm(false);},false);
         AddButton("自动打本场",256,108,105,delegate{Arm(true);},false);
         AddButton("停止  F8",370,108,105,delegate{Stop("已停止。");},false);
         AddButton("载入示例",484,108,105,delegate{ShowDemo();},false);
-        AddButton("副露示例",598,108,105,delegate{
-            Stop("");using(var b=Vision.Asset("open-demo.png"))ShowFrame(vision.Read(b),"实桌示例  ·  吃牌后摸入五万",b);
-            status.Text="手牌和右下角副露取自同一帧。";
-        },false);
+        AddButton("副露示例",598,108,105,ShowOpenDemo,false);
         AddButton("查看牌河",712,108,105,delegate{
             string[] seats={"自己","上家","对家","下家"};
             var rows=seats.Select((seat,i)=>{
@@ -149,12 +139,8 @@ public partial class Desk : Form {
         LabelAt(source,"",29,169,884,25,10,true);
         strip.SetBounds(28,202,924,105);strip.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
         strip.BackColor=Color.FromArgb(226,233,223);strip.SizeMode=PictureBoxSizeMode.Zoom;Controls.Add(strip);
-        LabelAt(headline,"",28,323,540,43,20,true);headline.ForeColor=Green;
+        LabelAt(headline,"",28,323,886,43,20,true);headline.ForeColor=Green;
         LabelAt(detail,"",30,372,902,52,10,false);detail.ForeColor=Muted;
-        pick.DropDownStyle=ComboBoxStyle.DropDownList;pick.SetBounds(644,332,76,30);pick.Anchor=AnchorStyles.Top|AnchorStyles.Right;
-        for(int i=0;i<37;i++)pick.Items.Add(Tiles.Name(i));pick.SelectedIndex=6;Controls.Add(pick);
-        StyleButton(simulate,"模拟摸牌",730,327,108,false);simulate.Anchor=AnchorStyles.Top|AnchorStyles.Right;
-        simulate.Click+=delegate{Simulate();};
         table.View=View.Details;table.FullRowSelect=true;table.HeaderStyle=ColumnHeaderStyle.Nonclickable;table.ShowItemToolTips=true;
         table.BorderStyle=BorderStyle.FixedSingle;table.Font=F(10);table.Scrollable=true;
         table.SetBounds(28,437,924,175);table.Anchor=AnchorStyles.Top|AnchorStyles.Bottom|AnchorStyles.Left|AnchorStyles.Right;
@@ -182,7 +168,11 @@ public partial class Desk : Form {
         tip.Hide();running=false;binding=false;automatic=false;timer.Stop();target=lastOffered=IntPtr.Zero;scenes.Reset();rivers.Reset();vision.ClearBoardCache();
         if(hotkey){Desktop.UnregisterHotKey(Handle,1);hotkey=false;}
         if(resetKey){Desktop.UnregisterHotKey(Handle,2);resetKey=false;}
-        simulate.Enabled=pick.Enabled=current.Valid&&current.Waiting;status.Text=message;
+        if(cycle.Active&&cycle.State!=MatchLoop.Step.Playing){
+            headline.Text="自动连打已停止";detail.Text="要再次连打，请返回大厅后点击“自动连打”。";
+            source.Text="已停止";
+        }
+        cycle.Stop();status.Text=message;
         if(message!="")Log(message);
         if(LogFolder!=null&&message!="")BeginInvoke(new Action(Close));
     }
@@ -194,11 +184,11 @@ public partial class Desk : Form {
         shownSL="";
 
         ShowFrame(new Frame(),"已重置",null);status.Text=running?"已清除记牌和待执行动作，正在重新读取牌桌。":"已清除本局。选择观察窗口或自动打本场可重新连接。";
-        if(reconnect)Arm(resumeAuto,switchOnly);
+        if(reconnect)Arm(resumeAuto);
     }
     void ShowDemo(){
         Stop("");using(var b=Vision.Asset("demo.png"))ShowFrame(vision.Read(b),"示例手牌  ·  来自所附截图",b);
-        status.Text="选择一张牌并点击「模拟摸牌」，可以查看摸牌后的切牌候选。";
+        status.Text="单场请在牌桌开启。连打请在大厅开启，按 F8 可随时停止。";
     }
     void OpenFile(){
         Stop("");using(var dialog=new OpenFileDialog {Filter="截图文件|*.png;*.jpg;*.jpeg;*.bmp",Title="选择完整的牌桌截图"}){
@@ -214,14 +204,9 @@ public partial class Desk : Form {
             }catch(Exception e){status.Text="截图读取失败。"+e.Message;}
         }
     }
-    void Simulate(){
-        if(running||!current.Valid||!current.Waiting)return;
-        int id=pick.SelectedIndex;
-        if(current.Known[Tiles.Base(id)]>=4){status.Text="已见四张同种牌，请选择其他摸牌。";return;}
-        var f=new Frame{Table=current.Table,KokushiRoute=current.KokushiRoute,ObservedWall=current.ObservedWall<0?-1:Math.Max(0,current.ObservedWall-1),SeatWind=current.SeatWind,RoundWind=current.RoundWind,Meld=current.Meld,Groups=current.Groups,Rivers=current.Rivers,PastRiver=current.PastRiver,
-            OpponentGroups=current.OpponentGroups,Riichi=current.Riichi,PassedAfterRiichi=current.PassedAfterRiichi,EarlierDiscards=current.EarlierDiscards,Indicators=current.Indicators,FlashDora=current.FlashDora,FullPanel=current.FullPanel};f.Row.AddRange(current.Row);f.Row.Add(new HandTile{Id=id,Margin=1});
-        ShowFrame(f,"模拟摸牌  ·  摸入"+Tiles.Name(id),null);
-        status.Text="模拟结果。点击「载入示例」或「导入截图」可重新选择摸牌。";
+    void ShowOpenDemo(){
+        Stop("");using(var b=Vision.Asset("open-demo.png"))ShowFrame(vision.Read(b),"实桌示例  ·  吃牌后摸入五万",b);
+        status.Text="手牌和右下角副露取自同一帧。";
     }
     static string Distance(int n){return n==0?"听牌":n+" 向听";}
     static string Names(IEnumerable<int> ids){return string.Join("  ",ids.Select(Tiles.Name));}
@@ -235,7 +220,6 @@ public partial class Desk : Form {
         if(f.Indicators.Length>0)source.Text+="　指示 "+Names(f.Indicators)+" → 宝牌 "+Names(f.Indicators.Select(Tiles.DoraAfter));
         if(!f.FullPanel&&f.FlashDora.Length>0)source.Text+="　闪光 "+Names(f.FlashDora);
         lastKey=f.Valid?f.AnalysisKey:"";choices.Clear();table.Items.Clear();
-        simulate.Enabled=pick.Enabled=!running&&f.Valid&&f.Waiting;
         if(!f.Valid){
             headline.Text=f.Row.Count==0?"等待完整手牌":"手牌识别待确认";
             int expected=(14-f.Row.Count)/3;
@@ -311,17 +295,17 @@ public partial class Desk : Form {
         }
         var old=strip.Image;strip.Image=view;if(old!=null)old.Dispose();
     }
-    void Arm(bool click,bool onlyWin=false){
-        if(click&&!onlyWin&&pilot.policy==null){
+    void Arm(bool click,bool repeat=false){
+        if(click&&pilot.policy==null){
             status.Text="SL 模型未加载，无法开启自动打本场。请检查模型和运行库后重新启动。";return;
         }
         Stop("");hotkey=Desktop.RegisterHotKey(Handle,1,0,119);
-        switchOnly=onlyWin;
         if(click&&!hotkey){status.Text="F8 已被占用。请释放该快捷键，再开启自动操作。";return;}
         resetKey=Desktop.RegisterHotKey(Handle,2,0x4000,118);
-        running=true;automatic=click;binding=true;pilot.Reset();lastKey=recentOffer="";simulate.Enabled=pick.Enabled=modelChoice.Enabled=false;
+        running=true;automatic=click;binding=true;pilot.Reset();lastKey=recentOffer="";modelChoice.Enabled=false;
+        if(repeat){cycle.Start();ClearMatch("自动连打 · 等待大厅");}
         frameNo=0;wasPanel=false;watchKey="";
-        TraceEvent("启动",(onlyWin?"仅自动和牌":click?"自动打本场":"仅观察")+" 模型="+modelChoice.Text);
+        TraceEvent("启动",(repeat?"自动连打 金之间 四人南":click?"自动打本场":"仅观察")+" 模型="+modelChoice.Text);
         nextSearch=DateTime.MinValue;timer.Interval=200;status.Text="正在查找雀魂窗口…";timer.Start();
     }
     bool BindGame(){
@@ -347,7 +331,7 @@ public partial class Desk : Form {
     }
     protected override void WndProc(ref Message m){
         if(m.Msg==0x312&&m.WParam.ToInt32()==2){ResetTable();return;}
-        if(m.Msg==0x312 && m.WParam.ToInt32()==1){Stop("F8 已停止监控和自动切牌。");return;}base.WndProc(ref m);
+        if(m.Msg==0x312 && m.WParam.ToInt32()==1){Stop("F8 已停止所有自动操作。");return;}base.WndProc(ref m);
     }
     Frame ReadTable(Bitmap b){
         var f=vision.Read(b);f.Buttons=buttonReader.Read(b,out f.PossiblePrompt,f);
@@ -378,41 +362,45 @@ public partial class Desk : Form {
         return menu+"　·　"+(!string.IsNullOrEmpty(hint)?hint:move==null?"请手动选择":"建议"+Hit.Name(move.Kind));
     }
     void Tick(){
+        if(!running)return;
         try{
             timer.Interval=200;
             if(binding&&!BindGame())return;
             if(Desktop.GetForegroundWindow()!=target||!Desktop.Game(target)){
+                if(cycle.Active&&Desktop.Game(target)){
+                    tip.Hide();cycle.Debounce();status.Text="连打暂停 · 等待原雀魂窗口回到前台    F8 停止";return;
+                }
                 resumeAuto=automatic;Stop("目标窗口已切换。点击重置可清空本局并重新连接。"+(recentOffer==""?"":Environment.NewLine+"上次操作　"+recentOffer));interrupted=true;return;
             }
             Rectangle bounds=Desktop.Bounds(target);
             frameNo++;
             var clock=System.Diagnostics.Stopwatch.StartNew();
-            if(bounds!=lastBounds){pilot.Moved();scenes.Reset();lastKey="";lastBounds=bounds;}
+            if(bounds!=lastBounds){cycle.Debounce();pilot.Moved();scenes.Reset();lastKey="";lastBounds=bounds;}
             using(var b=Desktop.Capture(bounds)){
+                if(cycle.Active&&RouteFrame(b,bounds))return;
                 bool changed;
                 Frame f=RepairTable(b,scenes.Read(b,ReadTable,out changed).ForTick());
+                if(cycle.Active&&!OnTable(f))return;
                 bool result=f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish||h.Kind==Command.Ended);
                 if(result){
                     rivers.Reset();scenes.Reset();vision.ClearBoardCache();
                     if(current.Row.Count!=0)ShowFrame(new Frame(),"本局结束",null);
-                }else {rivers.Update(f);rivers.ObserveGlints(f,b);}
+                }else {pilot.CheckOwnStick(f);rivers.Update(f);rivers.ObserveGlints(f,b);}
                 if(LogFolder!=null&&(DateTime.Now-lastSample).TotalSeconds>=3){
                     lastSample=DateTime.Now;
                     Log("画面 "+f.Row.Count+" 张 / "+(f.Valid?"已识别":"待识别")+" / "+string.Join(",",f.Buttons.Select(h=>Hit.Name(h.Kind))));
                 }
-                string origin=switchOnly?"只开自动和牌":automatic?"自动打本场":"观察窗口";
-                if(switchOnly&&f.Buttons.Any(h=>h.Kind==Command.Finish)){Stop("本场结束，请手动确认。");return;}
+                string origin=cycle.Active?"自动连打 · 第 "+(cycle.Completed+1)+" 场":automatic?"自动打本场":"观察窗口";
                 if(f.Buttons.Any(h=>h.Kind==Command.Ended)){Stop("雀魂提示之前的对局已结束。");return;}
                 pilot.Observe(f);
                 if(!result&&(f.Valid!=current.Valid||f.Replay!=current.Replay||(f.Valid?f.AnalysisKey!=lastKey:changed)))ShowFrame(f,origin,b);
                 if(f.Replay&&automatic){Stop("检测到牌谱回放，自动切牌已停止。");return;}
-                var move=automatic?pilot.PlanAutomatic(b,vision,f,switchOnly):pilot.Plan(b,vision,f);
+                var move=automatic?pilot.PlanAutomatic(b,vision,f):pilot.Plan(b,vision,f);
                 DisplaySL(pilot,f,b,move);
                 if(automatic&&pilot.AutoWinStatus!="")origin+="  ·  "+pilot.AutoWinStatus;
                 string prompt=DescribeOffer(f,move,pilot);tip.Display(bounds,prompt);
                 if(prompt!="")recentOffer=prompt;
                 string action=move!=null?(move.Kind==Command.Discard?"切牌":Hit.Name(move.Kind)):
-                    switchOnly?(pilot.AutoWinStatus==""?"等待开局并识别左侧「和」":"其他操作由你完成"):
                     f.Valid&&f.Waiting?"手牌已读，等待摸牌或鸣牌提示":"等待读到稳定的操作或手牌";
                 bool ready=automatic&&pilot.Ready(move,f,true);
                 string decision=!automatic?"仅观察":ready?"等待复核":move==null?"未执行":"等待稳定或防重复";
@@ -426,15 +414,18 @@ public partial class Desk : Form {
                     TraceEvent("取消","焦点或窗口位置改变");return;
                 }
                 using(var check=Desktop.Capture(bounds)){
+                    if(cycle.Active&&RouteReader.Read(check)!=RoutePage.Unknown)return;
                     Frame fresh=RepairTable(check,ReadTable(check));
                     rivers.Project(fresh);
-                    var verify=pilot.PlanAutomatic(check,vision,fresh,switchOnly);
+                    pilot.CheckOwnStick(fresh);
+                    var verify=pilot.PlanAutomatic(check,vision,fresh);
                     DisplaySL(pilot,fresh,check,verify);
-                    string mismatch=TablePilot.Recheck(move,verify,switchOnly);
+                    string mismatch=TablePilot.Recheck(move,verify,false);
                     TraceFrame("复核",fresh,verify,pilot,mismatch==""?"通过":mismatch,clock.ElapsedMilliseconds,check.Size);
                     if(mismatch!=""){
                         if(prompt!="")tip.Display(bounds,"画面已变化，请确认当前选项");return;
                     }
+                    if(HotkeyPending())return;
                     string reason;
                     if(!Desktop.Click(target,bounds,verify.Area,out reason)){
                         TraceEvent("点击失败",Hit.Name(verify.Kind)+" "+reason);

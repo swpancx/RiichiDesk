@@ -92,18 +92,37 @@ public partial class Vision {
             return shape.Id==(outerRed?36:22)&&shape.Error<.21&&shape.Margin>.05?22:-1;
         }
     }
-    bool VerifyFaint(Pixels pixels,Surface face,RotateFlipType rotation,HandTile a,HandTile b,Frame f){
+    static bool FourFives(HandTile a,HandTile b,HandTile c,HandTile d){
+        return new[]{a,b,c,d}.All(t=>t.Id==22)&&Math.Max(a.Error,b.Error)<.20&&
+            Math.Min(a.Margin,b.Margin)>.12&&c.Error<.23&&c.Margin>.10&&d.Error<.30&&d.Margin>.07;
+    }
+    static int ReadPonDigit(Frame f,RiverTile spot,HandTile a,HandTile b,HandTile c,HandTile d,bool numeralOnly){
+        if(!f.PonOnly||!spot.Highlighted||a.Accepted||b.Accepted||a.Id!=b.Id||
+            a.Id<0||a.Id>=9||c.Id!=d.Id||c.Id<0||c.Id>=9||c.Id==4||
+            FitsPrompt(f,spot.Seat,a.Id)||!FitsPrompt(f,spot.Seat,c.Id)||f.Known[c.Id]>=4)return -1;
+        // Require high separation in both independently extracted numerals.
+        // On the far river the first extra reading covers the entire face.
+        if(numeralOnly){
+            if(Math.Max(c.Error,d.Error)>=.095||Math.Min(c.Margin,d.Margin)<=.13)return -1;
+        }else if(spot.Seat!=2||c.Error>=.11||c.Margin<=.04||d.Error>=.17||d.Margin<=.11)return -1;
+        f.RecordRecovery("碰牌数字与按钮一致"+spot.Seat+"."+c.Id);
+        return c.Id;
+    }
+    int VerifyFaint(Pixels pixels,Surface face,RotateFlipType rotation,HandTile a,HandTile b,Frame f,RiverTile spot){
         // Two resizes of one crop are correlated. Require agreement from
         // a different crop, including the numeral alone on characters.
-        if(a.Id!=b.Id||a.Id==31||Math.Max(a.Error,b.Error)>.24||Math.Min(a.Margin,b.Margin)<.012)return false;
+        if(a.Id!=b.Id||a.Id==31||Math.Max(a.Error,b.Error)>.24||Math.Min(a.Margin,b.Margin)<.012)return -1;
         using(var wide=FlatFace(pixels,face,rotation,.018))
         using(var tight=FlatFace(pixels,face,rotation,.075)){
             var c=Match(wide,new Rectangle(Point.Empty,wide.Size),true,true,H,false,false,false,true);
             var d=Match(tight,new Rectangle(Point.Empty,tight.Size),true,true,Tiles.Base(a.Id)<9?14:H,false,true,false,true);
             f.RecordRecovery("河尾重检["+ScoreNote(c)+","+ScoreNote(d)+"]");
-            return c.Id==a.Id&&d.Id==a.Id&&(c.Accepted||d.Accepted)&&
+            if(!spot.Highlighted&&f.PonOnly&&FourFives(a,b,c,d)&&FitsPrompt(f,spot.Seat,22))
+                f.FaintPon.Add(new RiverTile{Seat=spot.Seat,Id=22,Position=spot.Position});
+            if(c.Id==a.Id&&d.Id==a.Id&&(c.Accepted||d.Accepted)&&
                 Math.Max(c.Error,d.Error)<.21&&Math.Min(c.Margin,d.Margin)>.025&&
-                Math.Max(c.Margin,d.Margin)>.05;
+                Math.Max(c.Margin,d.Margin)>.05)return Tiles.Base(a.Id);
+            return ReadPonDigit(f,spot,a,b,c,d,false);
         }
     }
     // Two whole-face matches can disagree on a character rank because
@@ -122,6 +141,8 @@ public partial class Vision {
             var zoom=Match(normal,new Rectangle(Point.Empty,normal.Size),true,true,14,false,false,false,true);
             f.RecordRecovery("碰牌数字"+spot.Seat+"["+ScoreNote(top)+","+ScoreNote(zoom)+"]");
             int id=Tiles.Base(top.Id);
+            int corrected=ReadPonDigit(f,spot,a,b,top,zoom,true);
+            if(corrected>=0)return corrected;
             if(id>=0&&id<9&&id==Tiles.Base(zoom.Id)&&(x==id||y==id)&&
                 top.Accepted&&zoom.Accepted&&Math.Max(top.Error,zoom.Error)<.135&&
                 Math.Min(top.Margin,zoom.Margin)>.06&&
@@ -181,11 +202,14 @@ public partial class Vision {
                 using(var normalized=new Bitmap(flat,48,64)){
                     var a=Match(flat,new Rectangle(Point.Empty,flat.Size),true,true,H,false,side,false,true);
                     var c=Match(normalized,new Rectangle(0,0,48,64),true,true,H,false,side,false,true);
-                    if((!a.Accepted||!c.Accepted||a.Id!=c.Id||Math.Min(a.Error,c.Error)>.14)&&
-                       !VerifyFaint(p,face,rotation,a,c,f)){
-                        spot.Id=f.PonOnly?CheckPonCharacter(p,face,rotation,a,c,f,spot):
+                    if(!a.Accepted||!c.Accepted||a.Id!=c.Id||Math.Min(a.Error,c.Error)>.14){
+                        spot.Id=VerifyFaint(p,face,rotation,a,c,f,spot);
+                        if(spot.Id<0)spot.Id=f.PonOnly?CheckPonCharacter(p,face,rotation,a,c,f,spot):
                             CheckCharacterOffer(p,face,rotation,a,c,f,spot);
                         if(spot.Id<0)spot.Id=CheckBambooOffer(p,face,rotation,a,c,f,spot);
+                        if(spot.Id<0&&!a.Accepted&&!c.Accepted&&!f.FaintPon.Any(t=>RiverLedger.SamePlace(t,spot))&&
+                            Math.Min(a.Error,c.Error)>.19)
+                            spot.Id=ContrastOffer(p,face,rotation,f,spot);
                         if(spot.Id<0){
                             f.RecordRecovery("河尾待定"+seat+"["+ScoreNote(a)+","+ScoreNote(c)+"]");
                             continue;

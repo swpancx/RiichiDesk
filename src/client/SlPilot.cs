@@ -11,7 +11,7 @@ public partial class TablePilot {
     internal void ChangePolicy(IPolicy value){
         policy=value;prediction=null;stableKey="";stable=0;
     }
-    void ClearSL(){prediction=null;pendingSLPair=null;pendingCalled=-1;lastOpen=null;passForDiscard="";ClearResponse();}
+    void ClearSL(){prediction=null;pendingSLPair=null;pendingCalled=-1;pendingUnknownPon=false;lastOpen=null;passForDiscard="";ClearResponse();}
     internal static string Explain(string reason){
         switch(reason){
             case "model":return "SL 模型未加载";
@@ -59,7 +59,10 @@ public partial class TablePilot {
             move.ReviewedPlace=f.ReviewedPlace;
             move.NeedsConfirmation=f.DrawReview!=""||f.RankReviewed||f.Buttons.Any(h=>h.ContrastRecovered)||
                 window==Window.Response&&(f.OfferReread||!f.Rivers.Any(t=>t.Seat!=0&&t.Highlighted));
-            if(command==Command.Chi||command==Command.Pon){
+            if(command==Command.Pon&&prediction.candidates.Length==0){
+                move.NeedsConfirmation=true;
+                Hint="SL 一致建议碰，碰后核对实际牌组";
+            }else if(command==Command.Chi||command==Command.Pon){
                 var selected=prediction.candidates.Single(c=>c[0]==best);
                 move.CalledId=selected[1];
                 move.SLPair=new[]{selected[2],selected[3]};

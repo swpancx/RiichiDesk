@@ -9,6 +9,8 @@ public partial class Frame {
     // never considered fresh evidence on their own.
     internal RiverTile[] PastPlaces=Array.Empty<RiverTile>();
     internal bool OfferReread;
+    internal RiverTile GreenOffer;
+    internal static bool GreenKind(int id){return id>=18&&id<27||id==32;}
     internal Frame WithoutPastSlot(int index){
         var copy=(Frame)MemberwiseClone();
         copy.PastRiver=PastRiver.Where((t,i)=>i!=index).ToArray();
@@ -71,6 +73,20 @@ public partial class TablePilot {
             // A low-confidence hand frame must never authorize a click.
             // Keep the earlier evidence through one such frame only when
             // the same button row and physical discard are still visible.
+            if(!interruptedPanel&&!f.Valid&&!f.Replay&&!f.Riichi[0]&&!f.PossiblePrompt&&
+               lastResponseView!=null&&lastResponseView.Open>0&&lastResponseView.Waiting&&
+               f.Open==0&&f.Row.All(t=>t.Accepted)&&f.Ids.SequenceEqual(lastResponseView.Ids)&&
+               recentDiscard!=null&&recentDiscard.Id>=0&&(now-discardAt).TotalSeconds<=1.6&&
+               f.Rivers.Count(t=>t.Id==recentDiscard.Id&&RiverLedger.SamePlace(t,recentDiscard))==1&&
+               EndOfRiver(f,recentDiscard)&&!Places(f).Any(t=>t.Highlighted&&!RiverLedger.SamePlace(t,recentDiscard))){
+                // Keep timing through a single missing meld. This copy only
+                // checks continuity, it is never used for an action or ledger.
+                var compare=f.ForTick();
+                compare.Meld=lastResponseView.Meld;compare.Groups=lastResponseView.Groups;
+                if(AlignedMenu(lastResponseView,compare)){
+                    interruptedPanel=true;f.RecordRecovery("副露单帧待复核");return;
+                }
+            }
             if(!interruptedPanel&&!f.Valid&&!f.Replay&&f.Waiting&&!f.Riichi[0]&&
                 recentDiscard!=null&&recentDiscard.Id>=0&&(now-lastResponseAt).TotalSeconds<=1.6&&
                 AlignedMenu(lastResponseView,f)&&f.Row.Count(t=>!t.Accepted)==1&&
@@ -179,6 +195,23 @@ public partial class TablePilot {
         }
         if(target!=null){
             var result=Decide.Run(policy,strategy,recovered??(target.Highlighted?f:f.WithOffer(target)),Window.Response);
+            // Example: the new upper-seat discard looks like 8m but only
+            // 2m can produce BOTH Chi and Pon. Replace, never append, this
+            // one slot in an isolated trial. Keep the actual ledger intact.
+            if((result.reason=="no_call"||result.reason=="ui")&&recovered==null&&
+                (target.Highlighted||target==recentDiscard||recentDiscard!=null&&RiverLedger.SamePlace(target,recentDiscard))&&
+                EndOfRiver(f,target)&&Places(f).Count(t=>RiverLedger.SamePlace(t,target))==1&&
+                !f.PastPlaces.Any(t=>t.Seat==target.Seat&&RiverLedger.LaterPlace(t,target))&&
+                f.Known.Max()<=4&&(!f.Buttons.Any(h=>h.Kind==Command.Chi)||target.Seat==1)){
+                var trial=f.ForTick();trial.Rivers=f.Rivers.Where(t=>t!=target).ToList();
+                var answer=Consensus(trial,target);
+                if(answer.head=="A"){
+                    answer.offerKey+="|replace="+OfferId(target);
+                    answer.evidence="按钮与河尾交叉复核 · "+answer.evidence;
+                    f.OfferReread=true;f.RecordRecovery("河尾不符"+OfferId(target)+"，保留原记牌");
+                    return answer;
+                }
+            }
             var anchor=recentDiscard!=null&&recentDiscard.Id==target.Id&&RiverLedger.SamePlace(recentDiscard,target)
                 ?recentDiscard:target;
             if(endEvidence!=null&&ponAnchors!=null&&RiverLedger.SamePlace(target,ponAnchors[target.Seat-1]))
@@ -226,8 +259,9 @@ public partial class TablePilot {
         }
         return Consensus(f,unresolved);
     }
-    // Average seat probabilities only for one unambiguous tile. Different possible
-    // tiles must all agree on the action AND the physical hand tiles to use.
+    // Average seats only for one unambiguous tile. When every hypothesis
+    // chooses Pon and no possible pair has a choice of physical tiles, only
+    // the Pon button is known. The next capture must establish the actual meld.
     Prediction Consensus(Frame f,RiverTile unresolved){
         if(f.Known.Max()>4)return Prediction.Skip("invalid");
         bool chi=f.Buttons.Any(h=>h.Kind==Command.Chi);
@@ -237,8 +271,12 @@ public partial class TablePilot {
         var keys=new List<string>();
         var hypotheses=new List<Prediction>();
         var identities=new HashSet<int>();
+        bool green=unresolved!=null&&unresolved.Highlighted&&f.GreenOffer!=null&&
+                   RiverLedger.SamePlace(f.GreenOffer,unresolved)&&EndOfRiver(f,unresolved);
+        if(green)f.OfferReread=true;
         double elapsed=0;
         for(int tile=0;tile<34;tile++){
+            if(green&&!Frame.GreenKind(tile))continue;
             if(pon&&counts[tile]<2||kan&&counts[tile]!=3||chi&&tile>=27)continue;
             for(int seat=1;seat<=(chi?1:3);seat++){
                 if(unresolved!=null&&unresolved.Seat!=seat)continue;
@@ -272,9 +310,13 @@ public partial class TablePilot {
             common.evidence="唯一来牌 "+Tiles.Name(identities.Single())+(keys.Count>1?" · 按可能座位平均":"");
         }else{
             int first=common.rank[0];
-            if(hypotheses.Any(h=>h.rank[0]!=first||first!=0&&
-               !h.candidates.Single(c=>c[0]==first).SequenceEqual(common.candidates.Single(c=>c[0]==first))))
-                return split();
+            if(hypotheses.Any(h=>h.rank[0]!=first))return split();
+            if(first==4&&f.PonOnly&&unresolved!=null&&identities.All(id=>counts[id]==2)&&
+               (f.Pairs==null||f.Pairs.Count==0)&&EndOfRiver(f,unresolved)){
+                common.rank=new[]{4};common.candidates=Array.Empty<int[]>();
+                f.OfferReread=true;f.RecordRecovery("各候选一致碰，等待实读副露");
+            }else if(first!=0&&hypotheses.Any(h=>
+               !h.candidates.Single(c=>c[0]==first).SequenceEqual(common.candidates.Single(c=>c[0]==first))))return split();
             common.evidence=identities.Count+" 种来牌判断一致";
             common.probability=new double[0];
         }
@@ -282,7 +324,7 @@ public partial class TablePilot {
         if(unresolved!=null){
             var anchor=recentDiscard!=null&&recentDiscard.Id<0&&RiverLedger.SamePlace(recentDiscard,unresolved)
                 ?recentDiscard:unresolved;
-            common.offerKey+="@"+anchor.Position.X+"."+anchor.Position.Y;
+            common.offerKey+="@"+anchor.Position.X+"."+anchor.Position.Y+(green?"|green":"");
             common.evidence="已定位舍牌 · "+common.evidence;
         }
         common.ms=elapsed;

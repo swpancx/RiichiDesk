@@ -20,7 +20,7 @@ public partial class TablePilot {
         return a==null?b==null:b!=null&&a.Id==b.Id&&RiverLedger.SamePlace(a,b);
     }
     readonly Strategy strategy;
-    Frame beforeCall,riichiHand,lastWaiting,orphanOpening,pendingDeal;
+    Frame beforeCall,riichiHand,lastWaiting,pendingDeal;
     int observedOpen;
     bool tableSeen,discardLocked,declared,won;
     bool autoWinSent,autoWinConfirmed;
@@ -42,20 +42,12 @@ public partial class TablePilot {
     public string Hint {get;private set;}
     public bool NeedsManual {get{return lastOffer!=null&&retried;}}
     public TablePilot(Strategy s){strategy=s;}
-    public void Reset(){ClearSL();ResetAutoWin();pendingDeal=null;orphanOpening=null;beforeCall=null;riichiHand=null;declared=false;won=false;tableSeen=false;discardLocked=false;chosenPair="";
+    public void Reset(){ClearSL();ResetAutoWin();pendingDeal=null;beforeCall=null;riichiHand=null;declared=false;won=false;tableSeen=false;discardLocked=false;chosenPair="";
         passedReachHand="";lastHand=commitHand=new int[0];resultColors=null;lastWaiting=null;observedOpen=0;lastOffer=null;
         pendingUntil=retryAfter=pairRetryAt=DateTime.MinValue;pendingBounds=stableArea=Rectangle.Empty;
         pairRetried=retried=false;pairObservations=missingOfferFrames=0;offerLayout="";
         waitFrames=stable=settling=0;stableKey=lastSent=waitingKey="";Hint="";}
     public void Moved(){ClearSL();stableKey=chosenPair=passedReachHand="";stable=0;pendingDeal=beforeCall=riichiHand=lastWaiting=null;lastOffer=null;}
-    void ProjectOrphans(Frame f){
-        if(orphanOpening==null||!f.Valid||f.Replay)return;
-        bool same=f.Open==0&&f.SeatWind==orphanOpening.SeatWind&&f.RoundWind==orphanOpening.RoundWind&&
-            !orphanOpening.Ids.Where(id=>!Simple(Tiles.Base(id))).Except(f.Ids).Any()&&
-            (f.Signature==orphanOpening.Signature||!Strategy.NineTerminalsOpening(f));
-        if(!same)orphanOpening=null;
-        f.KokushiRoute=same;
-    }
     // A dealer can start on 14 tiles without ever showing a waiting hand.
     // Keep the previous round intact during a single unreadable animation.
     bool CheckDeal(Frame f){
@@ -89,7 +81,6 @@ public partial class TablePilot {
             previousAutoHand=Tiles.Counts(f.Ids.Concat(f.Meld));
         }
         if(chosenPair!="")pairObservations++;
-        ProjectOrphans(f);
         if(f.Valid&&(f.Waiting||passedReachHand!=f.Signature))passedReachHand="";
         if(lastOffer!=null){
             if(f.Buttons.Any(h=>h.Kind==lastOffer.Kind))missingOfferFrames=0;else missingOfferFrames++;
@@ -123,6 +114,12 @@ public partial class TablePilot {
     }
     public Frame Repair(Bitmap b,Vision vision,Frame f){
         if(f.Replay||f.Valid||f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish||h.Kind==Command.Ended))return f;
+        var shorter=WaitingRow(f,b.Size);
+        if(shorter!=null){
+            var verified=vision.CheckExposed(b,shorter,ExpectedGroups(shorter,b.Size));
+            if(verified!=null&&verified.Waiting)return verified;
+            f.RecordRecovery("左端待确认 "+shorter.RecoveryInfo);
+        }
         if(f.Open==0&&f.Row.Count>0&&f.Row.Count<=11&&f.Row.Count%3!=0&&f.Row.All(t=>t.Accepted)){
             var proof=ExpectedGroups(f,b.Size);
             var recovered=vision.CheckExposed(b,f,proof);
@@ -152,7 +149,6 @@ public partial class TablePilot {
         repaired.UnreadRiverPlaces=f.UnreadRiverPlaces;
         repaired.ObservedWall=f.ObservedWall;repaired.SeatWind=f.SeatWind;repaired.RoundWind=f.RoundWind;repaired.Indicators=f.Indicators;repaired.FullPanel=f.FullPanel;repaired.FlashDora=f.FlashDora;repaired.PossiblePrompt=f.PossiblePrompt;return repaired;
     }
-    static bool Simple(int i){return i<27&&i%9!=0&&i%9!=8;}
     static Move Button(Hit hit,Frame f){return new Move{Kind=hit.Kind,Area=hit.Area,State=f.Valid?f.Signature:"panel"};}
     static Move Tile(Frame f,int index){return new Move{Kind=Command.Discard,Area=f.Row[index].Face,Index=index,State=f.Signature};}
     bool Combination(Bitmap b,Vision vision,Frame f,out Move move){
@@ -208,25 +204,11 @@ public partial class TablePilot {
             return take;
         }
         bool opening=Strategy.NineTerminalsOpening(f);
-        ProjectOrphans(f);
-        bool orphans=f.Valid&&strategy.PursueOrphans(f);
         if(!won&&!declared&&opening&&strategy.Shanten(Tiles.Counts(f.Ids))>=0){
-            var target=buttons.FirstOrDefault(h=>h.Kind==(orphans?Command.Pass:Command.Abort));
-            Hint=orphans?"九种九牌，跳过流局，继续国士无双。":"九种九牌，建议流局。";
-            if(target!=null){
-                var action=Button(target,f);
-                action.SLPass=target.Kind==Command.Pass;
-                action.Retry=lastOffer!=null&&lastOffer.Key==action.Key&&!retried&&DateTime.UtcNow>=retryAfter;
-                return action;
-            }
-            if(!orphans||buttons.Count!=0||f.PossiblePrompt)return null;
-        }
-        if(orphans&&(opening||f.KokushiRoute)&&!declared&&!f.Riichi[0]&&buttons.Any(h=>h.Kind==Command.Kan||h.Kind==Command.Chi||h.Kind==Command.Pon||h.Kind==Command.Riichi)){
-            var skip=buttons.FirstOrDefault(h=>h.Kind==Command.Pass);
-            Hint="保持门清，继续国士无双。";
-            if(skip==null||f.PossiblePrompt)return null;
-            var action=Button(skip,f);
-            action.SLPass=!f.Waiting;
+            var target=buttons.FirstOrDefault(h=>h.Kind==Command.Abort);
+            Hint="九种九牌，选择流局。";
+            if(target==null)return null;
+            var action=Button(target,f);
             action.Retry=lastOffer!=null&&lastOffer.Key==action.Key&&!retried&&DateTime.UtcNow>=retryAfter;
             return action;
         }
@@ -309,6 +291,11 @@ public partial class TablePilot {
             beforeCall=null;
         }
         if(buttons.Count>0){
+            if(reached&&buttons.Any(h=>h.Kind==Command.Kan)){
+                var reviewed=LockedKan(f);
+                if(reviewed==null)Hint="立直后杠牌待复核，请确认摸牌和听口。";
+                return reviewed;
+            }
             if(reached||!f.Valid){Hint="等待确认手牌和操作按钮。";return null;}
             if(!f.Waiting&&passForDiscard==f.Signature){Hint="已跳过，等待操作按钮消失。";return null;}
             return Suggest(f,f.Waiting?Window.Response:Window.Draw);
@@ -385,15 +372,15 @@ public partial class TablePilot {
             lastOffer=m;offerLayout=string.Join(",",f.Buttons.Select(h=>h.Kind).OrderBy(k=>k));
             retryAfter=DateTime.UtcNow.AddMilliseconds(950);retried=false;missingOfferFrames=0;
         }
-        if((m.Kind==Command.Pass||m.Kind==Command.Discard)&&Strategy.NineTerminalsOpening(f)&&strategy.PursueOrphans(f))
-            orphanOpening=f;
         lastSent=m.Key;stable=0;stableKey="";settling=0;
         pendingBounds=new Rectangle(Point.Empty,b.Size);pendingUntil=DateTime.UtcNow.AddSeconds(12);
         if(m.Kind!=Command.Pair)pendingSLPair=m.SLPair;
         passForDiscard=m.SLPass?f.Signature:"";
         switch(m.Kind){
             case Command.Riichi:riichiHand=f;break;
-            case Command.Chi:case Command.Pon:beforeCall=f;pendingCalled=m.CalledId;discardLocked=false;chosenPair="";break;
+            case Command.Chi:case Command.Pon:
+                beforeCall=f;pendingCalled=m.CalledId;discardLocked=false;chosenPair="";
+                pendingUnknownPon=m.Kind==Command.Pon&&m.CalledId<0&&m.SLPair==null;break;
             case Command.Pair:chosenPair=m.State;pairObservations=0;pairRetryAt=DateTime.UtcNow.AddMilliseconds(950);pairRetried=false;break;
             case Command.Discard:if(riichiHand!=null){declared=true;commitHand=Tiles.Counts(riichiHand.Ids);}riichiHand=null;beforeCall=null;passedReachHand="";discardLocked=true;break;
             case Command.Pass:beforeCall=null;if(f.Buttons.Any(h=>h.Kind==Command.Riichi))passedReachHand=f.Signature;break;
@@ -401,7 +388,7 @@ public partial class TablePilot {
             case Command.Ron:case Command.Tsumo:won=true;commitHand=lastHand;break;
             case Command.Round:case Command.Finish:
                 ResetAutoWin();
-                orphanOpening=null;lastWaiting=null;lastOpen=null;observedOpen=0;
+                lastWaiting=null;lastOpen=null;observedOpen=0;
                 resultColors=PanelColors(b);resultTime=DateTime.UtcNow;
                 beforeCall=riichiHand=null;won=declared=discardLocked=false;passedReachHand="";break;
         }

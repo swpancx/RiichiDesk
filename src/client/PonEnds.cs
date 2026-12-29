@@ -6,7 +6,10 @@ namespace RiichiDesk {
 public partial class Frame {
     // These slots have clear suit evidence, not a confirmed tile identity.
     // They must stay unread for counting and for the model's input.
-    internal readonly List<RiverTile> NotPon=new List<RiverTile>();
+    internal List<RiverTile> NotPon=new List<RiverTile>();
+    // Never added to Rivers. Only usable when two earlier whole-board
+    // observations prove this was the single appended end.
+    internal List<RiverTile> FaintPon=new List<RiverTile>();
     internal bool PonOnly {get{return Buttons.Count==2&&Buttons.Any(h=>h.Kind==Command.Pon)&&
         Buttons.Any(h=>h.Kind==Command.Pass);}}
 }
@@ -100,6 +103,13 @@ public partial class TablePilot {
                 f.RecordRecovery("旧河位置在后"+end.Seat);return null;
             }
             if(end.Id<0){
+                if(advanced==end&&!f.PastPlaces.Any(t=>RiverLedger.SamePlace(t,end))){
+                    var hints=f.FaintPon.Where(t=>RiverLedger.SamePlace(t,end)).ToList();
+                    if(hints.Count==1&&counts[hints[0].Id]>=2&&f.Known[hints[0].Id]<4){
+                        candidates.Add(hints[0]);f.RecordRecovery("新增位置四次同读"+end.Seat+"."+hints[0].Id);
+                        continue;
+                    }
+                }
                 if(advanced==null&&f.NotPon.Any(r=>RiverLedger.SamePlace(r,end)))continue;
                 f.RecordRecovery("碰牌河尾待确认"+end.Seat);return null;
             }
@@ -114,7 +124,7 @@ public partial class TablePilot {
             // disappeared is not a permanent veto. Never override a
             // competing new end or a changed face in the same slot.
             if((DateTime.UtcNow-discardAt).TotalSeconds<=1.8&&ends.Any(t=>RiverLedger.SamePlace(t,recentDiscard)&&
-                (t!=match||recentDiscard.Id>=0&&t.Id!=recentDiscard.Id))){
+                (!RiverLedger.SamePlace(t,match)||recentDiscard.Id>=0&&match.Id!=recentDiscard.Id))){
                 f.RecordRecovery("近期河尾读数变化"+OfferId(recentDiscard));return null;
             }
             f.RecordRecovery("复核无高亮记录"+OfferId(recentDiscard));
