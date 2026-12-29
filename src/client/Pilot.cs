@@ -141,7 +141,9 @@ public class TablePilot {
     }
     List<CallLine> Calls(Frame f,Command kind,int incoming){
         var offeredDiscard=f.Rivers.FirstOrDefault(t=>t.Highlighted&&t.Seat!=0&&t.Id==incoming);
-        string key=f.AnalysisKey+"|"+incoming+"|"+kind+"|"+(offeredDiscard==null?-1:offeredDiscard.Seat);List<CallLine> cached;
+        bool declaration=offeredDiscard!=null&&offeredDiscard.RiichiOffer;
+        if(declaration&&!f.Riichi[offeredDiscard.Seat])f=f.WithPendingRiichi(offeredDiscard.Seat);
+        string key=f.AnalysisKey+"|"+incoming+"|"+kind+"|"+(offeredDiscard==null?-1:offeredDiscard.Seat)+"|"+declaration;List<CallLine> cached;
         if(callCache.TryGetValue(key,out cached))return cached;
         int[] c=Tiles.Counts(f.Ids),known=f.Known;
         int start=strategy.Shanten(c,f.Open);var options=new List<CallLine>();
@@ -287,6 +289,13 @@ public class TablePilot {
                 if(firstCut!=null)
                     line.Expected-=strategy.FormalTenpaiExposure(after,retained,firstCut);
                 double passValue=pass;
+                // Calling the declaration tile cancels ippatsu. Estimate just
+                // our extra tsumo payment over the declarer's next draw.
+                if(declaration&&f.EstimatedWall>=4){
+                    int unseen=f.Known.Sum(count=>Math.Max(0,4-count));
+                    bool dealer=f.SeatWind==27||(f.SeatWind-27+4-offeredDiscard.Seat)%4==0;
+                    if(unseen>0)passValue-=(dealer?1400:700)*Math.Min(1,3.0/unseen);
+                }
                 if(kind==Command.Chi&&start==1&&line.Distance==0&&firstCut!=null&&
                    firstCut.RonDraws.Count>0&&turns>0&&f.Riichi.Skip(1).Any(x=>x)){
                     if(!nextDiscardCost.HasValue)nextDiscardCost=strategy.NextDrawDiscardCost(f,pass);

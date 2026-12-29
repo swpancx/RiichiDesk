@@ -7,6 +7,7 @@ namespace RiichiDesk {
 public sealed class RiverTile {
     public int Seat,Id; // self, left, opposite, right
     public bool Highlighted;
+    public bool RiichiOffer;
     public Point Position; // hundredths of one percent of the viewport
 }
 public sealed class RiverLedger {
@@ -55,12 +56,12 @@ public sealed class RiverLedger {
         f.FlashDora=flashing.OrderBy(i=>i).ToArray();
     }
     int[] earlierCalls=new int[136],priorHand;
-    int previousWall=-1,previousRound=-1,previousSeat=-1;
+    int previousWall=-1,previousRound=-1,previousSeat=-1,previousHonba=-1;
     readonly List<TileGroup> publicGroups=new List<TileGroup>();
     public void Reset(){
         slots.Clear();retired.Clear();claims.Clear();publicGroups.Clear();discardsBySeat.Clear();
         Array.Clear(stickFrames,0,4);Array.Clear(passedAfterRiichi,0,4);Array.Clear(riverEnds,0,4);
-        earlierCalls=new int[136];priorHand=null;previousWall=previousRound=previousSeat=-1;indicators=new int[0];glints.Clear();flashing.Clear();
+        earlierCalls=new int[136];priorHand=null;previousWall=previousRound=previousSeat=previousHonba=-1;indicators=new int[0];glints.Clear();flashing.Clear();
     }
     public static bool SamePlace(RiverTile a,RiverTile b){
         return a.Seat==b.Seat&&Math.Abs(a.Position.X-b.Position.X)<95&&Math.Abs(a.Position.Y-b.Position.Y)<115;
@@ -81,14 +82,17 @@ public sealed class RiverLedger {
         if(f.Replay){Reset();return;}
         var hand=Tiles.Counts(f.Ids);
         // A fresh deal can arrive before the result panel was sampled.
-        if(priorHand!=null&&priorHand.Zip(hand,(a,b)=>Math.Max(0,b-a)).Sum()>=5){
+        if(priorHand!=null){
             bool wallRestart=previousWall>=0&&f.ObservedWall>=previousWall+4;
             bool rotated=f.Table.HandNumber>0&&previousRound>0&&f.Table.HandNumber!=previousRound&&
                 f.SeatWind>=27&&previousSeat>=27&&f.SeatWind!=previousSeat;
-            if(f.Open==0&&f.Rivers.Count<=4||wallRestart||rotated)Reset();
+            bool repeat=previousHonba>=0&&f.Table.Honba>=0&&previousHonba!=f.Table.Honba;
+            bool changedHand=priorHand.Zip(hand,(a,b)=>Math.Max(0,b-a)).Sum()>=5;
+            if(rotated||wallRestart&&repeat||changedHand&&(wallRestart||f.Open==0&&f.Rivers.Count<=4))Reset();
         }
         if(f.ObservedWall>=0)previousWall=f.ObservedWall;
         if(f.Table.HandNumber>0)previousRound=f.Table.HandNumber;
+        if(f.Table.Honba>=0)previousHonba=f.Table.Honba;
         if(f.SeatWind>=27)previousSeat=f.SeatWind;
         bool following=priorHand!=null;priorHand=hand;
         if(f.Indicators.Length>=indicators.Length)indicators=f.Indicators;
@@ -110,10 +114,12 @@ public sealed class RiverLedger {
             // Require a second consecutive reading of this physical discard.
             // A reclassified face or a newly readable hole in an older row
             // cannot establish when that tile was discarded.
-            if(slot.PendingRiichi!=0&&slot.Missing==1&&slot.Tile.Id==tile.Id&&!slot.InMeld)
+            if(slot.Missing!=1||slot.Tile.Id!=tile.Id||slot.InMeld)slot.PendingRiichi=0;
+            if(slot.PendingRiichi!=0&&!tile.Highlighted){
                 for(int seat=1;seat<4;seat++)if((slot.PendingRiichi&(1<<seat))!=0)
                     passedAfterRiichi[seat]|=1UL<<Tiles.Base(tile.Id);
-            slot.PendingRiichi=0;
+                slot.PendingRiichi=0;
+            }
             if(slot.Tile.Id!=tile.Id||slot.InMeld){
                 if(slot.Missing>=3&&!slot.InMeld&&slot.Tile.Id!=tile.Id)retired.Add(slot.Tile);
                 slot.InMeld=false;
@@ -335,6 +341,14 @@ public partial class Vision {
                             candidate.Margin<.015&&tile.Error>.09)tile=candidate;
                     }
                 }
+                if(sideways&&!tile.Accepted&&side&&tile.Id<9&&tile.Error<.13&&OutlinedOffer(p,box)){
+                    // The lower character is shared by all nine ranks. Check
+                    // the numeral independently on a turned declaration tile.
+                    using(var flat=FlatFace(p,surface,rot))using(var normalized=new Bitmap(flat,48,64)){
+                        var numeral=Match(normalized,new Rectangle(Point.Empty,normalized.Size),true,true,14);
+                        if(numeral.Accepted&&numeral.Id==tile.Id&&numeral.Margin>.08)tile=numeral;
+                    }
+                }
                 if(sideways&&!tile.Accepted)tile=SurfaceTile(p,surface,(RotateFlipType)(((int)rot+2)%4));
                 // A turned river tile locates the declaring seat even when
                 // the customized deposit stick has a thin, coloured body.
@@ -367,7 +381,9 @@ public partial class Vision {
                         if(offer.Id<9&&offer.Error<.045&&offer.Margin>.05&&offer.Error+.015<tile.Error)tile=offer;
                     }
                 }
-                result.Add(new RiverTile{Seat=seat,Id=Tiles.Base(tile.Id),Highlighted=highlighted,Position=place});
+                bool declaring=highlighted&&surface.Shade==1&&sideways&&tile.Accepted&&
+                    (side?ratio<1.30:ratio>1.60)&&OutlinedOffer(p,box);
+                result.Add(new RiverTile{Seat=seat,Id=Tiles.Base(tile.Id),Highlighted=highlighted,RiichiOffer=declaring,Position=place});
             }
         }
         return result;
@@ -964,10 +980,11 @@ public partial class Vision {
         if(baseline.Count<needed*3||baseline.Count>needed*4)return;
         var groups=new List<TileGroup>();
         if(!ParseGroups(p,baseline,faces,0,needed,w,groups)){
-            if(!f.Replay||needed!=1||baseline.Count!=3)return;
-            var edge=ReplayEdgeGroup(p,view,baseline,faces,w);
+            if(!f.Replay||baseline.Count<3)return;
+            var edge=ReplayEdgeGroup(p,view,baseline.Take(3).ToList(),faces,w);
             if(edge==null)return;
             groups.Add(edge);
+            if(!ParseGroups(p,baseline,faces,3,needed-1,w,groups))return;
         }
         f.Groups=groups;f.Meld=groups.SelectMany(g=>g.Ids).ToArray();
     }
@@ -996,7 +1013,8 @@ public partial class Vision {
         if(right.Box.Width>=1.40*right.Box.Height&&left.Box.Width<=1.24*left.Box.Height){
             if(faces.Any(s=>s!=right&&Math.Abs(s.Box.Left-right.Box.Left)<w*.4&&Math.Abs(s.Box.Bottom-right.Box.Top)<w*.30))return null;
             var first=SurfaceTile(p,left,RotateFlipType.RotateNoneFlipNone,true);
-            if(!first.Accepted||first.Id!=upright.Id||upright.Error>.24||upright.Margin<.02||
+            bool matchingDots=first.Id>=9&&first.Id<18&&first.Margin>.13&&upright.Error<.30&&upright.Margin>.07;
+            if(!first.Accepted||first.Id!=upright.Id||!matchingDots&&(upright.Error>.24||upright.Margin<.02)||
                first.Id>=34||first.Id<27&&first.Id%9==4)return null;
             return new TileGroup{Ids=new[]{first.Id,first.Id,first.Id},Called=first.Id,Left=left.Box.Left};
         }

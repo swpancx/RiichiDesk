@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Collections.Generic;
 
@@ -7,15 +7,18 @@ namespace RiichiDesk {
 // policy. Inputs are public hand features, never replay annotations.
 public static class DiscardPreference {
     static readonly double[] weights={
-        -0.277066816598, 3.01276367289, 0.374010969292, 0.904347563967, -0.200689461227,
-        0.537653763878, 0.0765971212954, -0.114421436676, 0.172699823779, 0.113716568333,
-        0.984530575618, 1.12137350281, 0.363879086359, 1.08503487926, 0.676693240213,
-        1.06339581008, -0.762834007387, 0.105056794374, 0.453171096996, 0.675199485732,
-        -0.01160403252, 0.428196375135, 0.154323613363, -0.220301018969, 0.0994820305015,
-        0, 0.206380572281, -0.856481293802, -0.0274454112189, -0.587813871171,
-        0.404659237523, -0.399119970545, -0.166974095151, -0.0927382228115
+        -0.726446356742, 3.42005352399, 0.716948971849, 1.34276053702, -0.300171881901,
+        1.17678188942, 0.0798367128766, -0.246595801526, 0.723561844411, 0.494073963968,
+        0.426393329547, 1.90304724374, -0.574690783199, 1.13171333985, 0.734132272018,
+        1.15363454495, -0.739353197682, 0.163109827151, 0.384120142006, 1.3967069736,
+        -0.0203300261312, 0.323361081492, 0.240025763678, -0.463806625714, 0.287812534878,
+        0, -0.239729622691, -0.852663124905, 0.528106078356, -1.58247462083,
+        1.23399608587, -1.01851373629, -0.365426505535, -0.138708862415, 1.15918974379,
+        -0.675521770507, -0.239581405773, -0.0453167704713, 0.580472984199, 0.274718977319,
+        0.00833034624363, -0.123154563394, 0.345678919083, -0.0103084216393, -0.80676835592,
+        0.13830028067, -0.0383005841189, -0.0574976871925
     };
-    const double PreferenceMargin=0.6;
+    const double PreferenceMargin=0.7;
     public static double[] Describe(Frame f,List<Choice> choices,Choice cut){
         var best=choices[0];int id=Tiles.Base(cut.Tile),index=choices.IndexOf(cut);
         int[] c=Tiles.Counts(f.Ids),known=f.Known;int copies=c[id];c[id]--;
@@ -45,6 +48,10 @@ public static class DiscardPreference {
             if(f.Bonus(n)>0)doraLink+=unseen/(4.0*delta);
         }
         double early=Math.Min(1,f.EstimatedWall/68.0);
+        int pairs=c.Count(n=>n>=2)+(copies==2?1:0);
+        bool pairHand=f.Open==0&&pairs>=4;
+        double valueHonor=id>=27?f.HonorHan(id):0;
+        double lonely=suited&&adjacent==0&&gap==0&&copies==1?1:0;
         return new[]{
             index==0?1.0:0,index==0&&!string.IsNullOrEmpty(best.Reason)?1.0:0,-Math.Log(1+index),
             Math.Max(-2,Math.Min(2,(cut.Adjusted-best.Adjusted)/scale)),
@@ -65,7 +72,17 @@ public static class DiscardPreference {
             id>=27&&copies==1?live*early/3:0,
             cut.Distance>=2&&suited&&adjacent==0?closeLive*early/8:0,
             threatened.Length>0&&safe?(1-early)*(1+Math.Min(1,copies-1)):0,
-            cut.Distance==0?Math.Log(1+cut.WinningOuts)/3:0
+            cut.Distance==0?Math.Log(1+cut.WinningOuts)/3:0,
+            pairHand&&copies==2?1.0:0,pairHand&&copies==1?live/3.0:0,
+            copies>=3?1.0:0,pairHand?runs:0.0,
+            lonely*early,lonely*closeLive/8,
+            valueHonor*live*early/3,valueHonor*(1-early),
+            id>=27&&copies==1&&live==1?1.0:0,
+            id>=27&&copies==1&&live==0?1.0:0,
+            suited&&copies==1&&runs==0?adjacent*early/2:0,
+            best.Distance==1?Math.Log((1.0+cut.TenpaiOuts)/(1.0+best.TenpaiOuts)):0,
+            (1-early)*Math.Min(2,Math.Max(-2,(best.ExpectedLoss-cut.ExpectedLoss)/150)),
+            threatened.Length>0&&safe&&copies>1?1.0:0
         };
     }
     public static bool Eligible(Frame frame,List<Choice> choices,Choice cut){
@@ -74,11 +91,34 @@ public static class DiscardPreference {
         bool saferRetreat=frame.Riichi.Skip(1).Any(x=>x)&&cut.Distance==best.Distance+1&&
             cut.ExpectedLoss+120<best.ExpectedLoss;
         if(!saferRetreat&&(cut.Distance!=best.Distance||cut.YakuDistance>best.YakuDistance)||cut.Tile>=34&&best.Tile<34)return false;
-        if(choices.IndexOf(cut)>5||cut.ExpectedLoss>best.ExpectedLoss+60)return false;
+        if(choices.IndexOf(cut)>5||cut.BreaksAnchor||cut.ExpectedLoss>best.ExpectedLoss+60)return false;
         if(cut.ExpectedLoss>best.ExpectedLoss&&cut.Adjusted<best.Adjusted&&
            cut.Distance==best.Distance&&cut.Outs==best.Outs&&
            Math.Abs(cut.WinPoints-best.WinPoints)<.01&&cut.WinChance<=best.WinChance)return false;
-        return best.Adjusted-cut.Adjusted<=Math.Max(12,.16*Math.Abs(best.Adjusted));
+        if(cut.Tile!=best.Tile&&cut.Distance==1&&cut.Outs==best.Outs&&
+           Math.Abs(cut.Adjusted-best.Adjusted)<.001&&LeavesIsolatedAlternative(frame,best.Tile,cut.Tile))return false;
+        bool developing=best.Distance>=1&&!frame.Riichi.Skip(1).Any(x=>x)&&cut.ExpectedLoss<=best.ExpectedLoss+15;
+        double tolerance=developing?Math.Max(20,.25*Math.Abs(best.Adjusted)):Math.Max(12,.16*Math.Abs(best.Adjusted));
+        return best.Adjusted-cut.Adjusted<=tolerance;
+    }
+    // Compare the two surviving tiles against the same remainder of the hand.
+    // At equal one-away EV, retain a live connection to an existing pair
+    // when the alternative would keep a completely isolated singleton.
+    static bool LeavesIsolatedAlternative(Frame frame,int original,int challenger){
+        int first=Tiles.Base(original),other=Tiles.Base(challenger);
+        if(first>=27||other>=27||first/9!=other/9||first==other)return false;
+        var counts=Tiles.Counts(frame.Ids);
+        if(counts[first]!=1||counts[other]!=1)return false;
+        counts[first]--;counts[other]--;
+        bool linkedPair=false;
+        for(int id=first/9*9;id<first/9*9+9;id++){
+            if(counts[id]==0)continue;
+            if(Math.Abs(id-first)<=2)return false;
+            if(counts[id]<2||Math.Abs(id-other)>2)continue;
+            for(int lo=Math.Max(id-id%9,Math.Max(id,other)-2);lo<=Math.Min(id-id%9+6,Math.Min(id,other));lo++)
+                if(frame.Known[3*lo+3-id-other]<4)linkedPair=true;
+        }
+        return linkedPair;
     }
     public static void Apply(Frame f,List<Choice> choices){
         if(choices.Count<2)return;

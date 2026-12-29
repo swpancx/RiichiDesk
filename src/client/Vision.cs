@@ -63,6 +63,12 @@ public class Frame {
     public int Open {get{return Groups.Count>0?Groups.Count:Meld.Length/3;}}
     public bool Waiting {get{return Row.Count==13-3*Open;}}
     public int[] Ids {get {return Row.Select(t=>t.Id).ToArray();}}
+    internal Frame WithPendingRiichi(int seat){
+        var copy=(Frame)MemberwiseClone();
+        copy.Riichi=(bool[])Riichi.Clone();
+        copy.Riichi[seat]=true;
+        return copy;
+    }
     public bool Valid {get{return (Waiting||Row.Count==14-3*Open)&&Row.All(t=>t.Accepted)&&Tiles.Counts(Ids.Concat(Meld)).Max()<=4;}}
     public string Signature {get{return string.Join(",",Ids)+"/"+string.Join(",",Meld)+"/"+string.Join(",",Row.Where(t=>t.Disabled).Select(t=>t.Face.X));}}
 }
@@ -493,9 +499,9 @@ public partial class Vision {
     }
     HandTile ReplayFace(Bitmap b,Rectangle box,int rows){
         var first=Match(b,box,false,false,rows);
-        if(first.Accepted||first.Id<34||first.Margin<.08)return first;
-        // Animated highlights bleach a band of the red ink. Score only the
-        // unaffected part, and require the same red five to win independently.
+        if(first.Accepted||first.Margin<.08)return first;
+        // A moving shine can bleach a stripe of any glyph. Both the full
+        // face and the pixels outside that stripe must identify the same tile.
         using(var small=new Bitmap(W,H))
         using(var g=Graphics.FromImage(small)){
             g.DrawImage(b,new Rectangle(0,0,W,H),box,GraphicsUnit.Pixel);

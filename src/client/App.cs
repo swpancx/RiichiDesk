@@ -11,7 +11,7 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion(RiichiDesk.Release.Display)]
 
 namespace RiichiDesk {
-internal static class Release { public const string Version="1.10.0", Display="1.10.0"; }
+internal static class Release { public const string Version="2.0.0.0", Display="2.0"; }
 sealed class TableHint : Form {
     public TableHint(){
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
@@ -80,7 +80,7 @@ public class Desk : Form {
         decisions.Enqueue(line);
     }
     void ShowDecisions(){
-        using(var dialog=new Form{Text="出牌记录 v"+Release.Version,ClientSize=new Size(830,470),
+        using(var dialog=new Form{Text="出牌记录 v"+Release.Display,ClientSize=new Size(830,470),
             StartPosition=FormStartPosition.CenterParent}){
             var box=new TextBox{Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,ScrollBars=ScrollBars.Vertical,Font=F(10),
                 Text="最近 128 次自动切牌点击，最新在前。点击不代表游戏已接受。关闭助手后清空。可按 Ctrl+A、Ctrl+C 复制。\r\n\r\n"+
