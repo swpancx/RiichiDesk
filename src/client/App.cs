@@ -154,8 +154,8 @@ public class Desk : Form {
         if(running||!current.Valid||!current.Waiting)return;
         int id=pick.SelectedIndex;
         if(current.Known[Tiles.Base(id)]>=4){status.Text="已见四张同种牌，请选择其他摸牌。";return;}
-        var f=new Frame{SeatWind=current.SeatWind,Meld=current.Meld,Groups=current.Groups,Rivers=current.Rivers,PastRiver=current.PastRiver,
-            OpponentGroups=current.OpponentGroups,Riichi=current.Riichi,EarlierDiscards=current.EarlierDiscards,Indicators=current.Indicators,FlashDora=current.FlashDora,FullPanel=current.FullPanel};f.Row.AddRange(current.Row);f.Row.Add(new HandTile{Id=id,Margin=1});
+        var f=new Frame{SeatWind=current.SeatWind,RoundWind=current.RoundWind,Meld=current.Meld,Groups=current.Groups,Rivers=current.Rivers,PastRiver=current.PastRiver,
+            OpponentGroups=current.OpponentGroups,Riichi=current.Riichi,PassedAfterRiichi=current.PassedAfterRiichi,EarlierDiscards=current.EarlierDiscards,Indicators=current.Indicators,FlashDora=current.FlashDora,FullPanel=current.FullPanel};f.Row.AddRange(current.Row);f.Row.Add(new HandTile{Id=id,Margin=1});
         ShowFrame(f,"模拟摸牌  ·  摸入"+Tiles.Name(id),null);
         status.Text="模拟结果。点击「载入示例」或「导入截图」可重新选择摸牌。";
     }
@@ -177,6 +177,7 @@ public class Desk : Form {
             if(f.Waiting){
                 var a=strategy.Evaluate13(c,f.Known,f.Open);headline.Text=Distance(n)+"   ·   等待摸牌";
                 detail.Text=a.Draws.Count+" 种有效进张，理论最多 "+a.Outs+" 枚。";
+                if(!f.Closed){a.YakuDistance=strategy.OpenYakuDistance(f,c,f.Known);detail.Text+=YakuNote(a);}
                 AddRow("待摸牌",a);
             }else if(n==-1){
                 headline.Text="手牌已成和牌形";detail.Text="自动模式优先选择客户端显示的和牌按钮。";
@@ -186,23 +187,30 @@ public class Desk : Form {
                 choices=strategy.Rank(f);var best=choices[0];headline.Text="建议切 "+Tiles.Name(best.Tile);
                 detail.Text="切后"+Distance(best.Distance)+"，"+best.Draws.Count+" 种进张，理论最多 "+best.Outs+" 枚。";
                 if(f.Riichi.Skip(1).Any(r=>r))detail.Text+=" 对各立直家的本次放铳估损合计 "+best.ExpectedLoss.ToString("F0")+" 点。";
-                else detail.Text+=" 按未来最多六巡的估计和率 × 和牌平均打点排序。";
+                else detail.Text+=" 进攻估值按预计和率和打点计算。";
                 if(best.NextOuts>0)detail.Text+=" 进到一向听后平均约 "+best.NextOuts.ToString("F1")+" 枚进张。";
+                if(best.KeepsSafeTile)detail.Text="切后"+Distance(best.Distance)+"，有效进张 "+best.Outs+" 枚。进攻估值接近，保留副露对手打过的安全牌。";
                 if(best.PreferDama)detail.Text+=" 建议默听，估计最低荣和 "+best.MinimumDamaRon+" 点。";
                 if(best.DrawTenpaiCredit>0)detail.Text="预计最后一切，保留听牌。流局时比未听至少多 2500 点。";
+                detail.Text+=YakuNote(best);
                 foreach(var a in choices)AddRow(Tiles.Name(a.Tile),a);
             }
         }
         PaintTiles(f,b,choices.Count>0?choices[0].Index:-1);
+    }
+    static string YakuNote(Choice a){
+        if(a.YakuDistance>=13)return " 目前未找到常见副露役的和牌路线。";
+        return a.YakuDistance>a.Distance?" 按常见副露役估算，有役路线仍为 "+a.YakuDistance+" 向听。":"";
     }
     void AddRow(string first,Choice a){
         bool estimate=first!="待摸牌";
         var row=new ListViewItem(new[]{first,Distance(a.Distance),a.Outs+" 枚",estimate?a.WinChance.ToString("P1"):"—",
             estimate&&a.WinChance>0?a.WinPoints.ToString("F0"):"—",estimate?a.Expected.ToString("F0"):"—",
             estimate&&current.Riichi.Skip(1).Any(r=>r)?a.ExpectedLoss.ToString("F0"):"—",estimate?a.Adjusted.ToString("F0"):"—",Names(a.Draws)});
-        row.ToolTipText=Names(a.Draws);
+        row.ToolTipText=Names(a.Draws)+YakuNote(a);
         if(estimate&&current.Riichi.Skip(1).Any(r=>r))row.ToolTipText+="　对立直家的本切估计放铳率 "+a.DealInChance.ToString("P1");
         if(a.NextOuts>0)row.ToolTipText+="　一向听平均进张 "+a.NextOuts.ToString("F1")+" 枚";
+        if(a.UpgradeOuts>0)row.ToolTipText+="　未进张时，改良后平均多 "+a.UpgradeOuts.ToString("F1")+" 枚有效牌";
         if(a.PreferDama)row.ToolTipText+="　默听最低荣和 "+a.MinimumDamaRon+" 点";
         if(a.DrawTenpaiCredit>0)row.ToolTipText+="　流局听牌相对未听 +"+a.DrawTenpaiCredit+" 点";
         if(table.Items.Count==0)row.BackColor=Color.FromArgb(235,245,235);table.Items.Add(row);

@@ -29,7 +29,8 @@ public class Frame {
     public int[] Meld=new int[0];
     public int[] Indicators=new int[0],FlashDora=new int[0];
     public bool FullPanel;
-    public int SeatWind=-1;
+    public int SeatWind=-1,RoundWind=-1;
+    public int HonorHan(int id){return id>=31?1:id>=27?(id==SeatWind?1:0)+(id==RoundWind?1:0):0;}
     public int Bonus(int id){
         int baseId=Tiles.Base(id),n=Indicators.Count(ind=>Tiles.DoraAfter(ind)==baseId);
         if(!FullPanel&&n==0&&FlashDora.Contains(baseId))n=1;
@@ -38,10 +39,12 @@ public class Frame {
     public List<TileGroup> Groups=new List<TileGroup>();
     public List<TileGroup> OpponentGroups=new List<TileGroup>();
     public bool[] Riichi=new bool[4];
+    public ulong[] PassedAfterRiichi=new ulong[4];
     public bool Closed {get{return Groups.All(g=>g.Called<0);}}
     public int[] ExposedIds {get{return OpponentGroups.SelectMany(g=>g.Ids).ToArray();}}
     public List<Hit> Buttons=new List<Hit>();
     public List<RiverTile> Rivers=new List<RiverTile>();
+    public List<RiverTile> UnreadRiverPlaces=new List<RiverTile>();
     public int[] PastRiver=new int[0];
     public List<RiverTile> EarlierDiscards=new List<RiverTile>();
     public int[] RiverIds {get{return Rivers.Select(t=>t.Id).Concat(PastRiver).ToArray();}}
@@ -51,7 +54,7 @@ public class Frame {
     public int EstimatedWall {get{return 69-Rivers.Count-PastRiver.Length-Groups.Concat(OpponentGroups).Count(g=>g.Ids.Length==4);}}
     public bool LastDiscard(int[] known){return EstimatedWall==0&&!Waiting&&known.All(n=>n<=4)&&!Buttons.Any(h=>h.Kind==Command.Riichi);}
     public bool MayDeclare {get{int left=EstimatedWall;return left<0||left>=4||Buttons.Any(h=>h.Kind==Command.Riichi);}}
-    public string AnalysisKey {get{return Signature+"|"+SeatWind+"|"+Closed+"|"+MayDeclare+"|"+string.Join(",",Indicators)+"|"+FullPanel+"|"+string.Join(",",FlashDora)+"|"+string.Join(",",RiverIds.OrderBy(x=>x))+"|"+string.Join("/",OpponentGroups.Select(g=>g.Seat+"."+string.Join(",",g.Ids)))+"|"+string.Join(",",Riichi)+"|"+string.Join(",",Rivers.Concat(EarlierDiscards).Where(t=>t.Seat==0||Riichi[t.Seat]||t.Seat==SeatWind-27).Select(t=>t.Seat*34+t.Id).Distinct().OrderBy(i=>i));}}
+    public string AnalysisKey {get{return Signature+"|"+SeatWind+"|"+RoundWind+"|"+Closed+"|"+MayDeclare+"|"+string.Join(",",Indicators)+"|"+FullPanel+"|"+string.Join(",",FlashDora)+"|"+string.Join(",",RiverIds.OrderBy(x=>x))+"|"+string.Join("/",OpponentGroups.Select(g=>g.Seat+"."+g.Called+"."+string.Join(",",g.Ids)))+"|"+string.Join(",",Riichi)+"|"+string.Join(",",PassedAfterRiichi)+"|"+string.Join(",",Rivers.Concat(EarlierDiscards).Select(t=>t.Seat*34+Tiles.Base(t.Id)).Distinct().OrderBy(i=>i));}}
     public int[] Known {get{return Tiles.Counts(Ids.Concat(Meld).Concat(RiverIds).Concat(ExposedIds).Concat(Indicators));}}
     public int Open {get{return Groups.Count>0?Groups.Count:Meld.Length/3;}}
     public bool Waiting {get{return Row.Count==13-3*Open;}}
@@ -175,6 +178,7 @@ public partial class Vision {
     }
     sealed class Pixels {
         public int Width,Height,Stride; public byte[] Data;
+        public bool ReplayHand;
         public Pixels(Bitmap b) {
             Width=b.Width;Height=b.Height;
             var l=b.LockBits(new Rectangle(0,0,Width,Height),ImageLockMode.ReadOnly,PixelFormat.Format24bppRgb);
@@ -183,7 +187,8 @@ public partial class Vision {
         }
         public bool Face(int x,int y) {
             int k=y*Stride+3*x,b=Data[k],g=Data[k+1],r=Data[k+2];
-            return Math.Min(r,Math.Min(g,b))>=185&&Math.Max(r,Math.Max(g,b))-Math.Min(r,Math.Min(g,b))<29;
+            return Math.Min(r,Math.Min(g,b))>=185&&Math.Max(r,Math.Max(g,b))-Math.Min(r,Math.Min(g,b))<29||
+                ReplayHand&&y>Height*.82&&r>=207&&r<=239&&g>=155&&g<=193&&r-g>=30&&Math.Abs(g-b)<9;
         }
         public bool Gold(int x,int y) {
             int k=y*Stride+3*x;return Data[k+2]>190&&Data[k+1]>105&&Data[k+1]<211&&Data[k]<132&&Data[k+2]-Data[k+1]>39;
@@ -215,6 +220,7 @@ public partial class Vision {
                 if(!p.Face(x,y)){x++;continue;}
                 int start=x;while(x<p.Width&&p.Face(x,y))x++;
                 int w=x-start;if(w<min||w>max)continue;
+                if(p.ReplayHand&&group.Count==1&&group[0].X<p.Width*.091&&start>=p.Width*.095&&start<=p.Width*.136&&start-group[0].Right>w*.3)group.Clear();
                 if(group.Count>0) {
                     var last=group[group.Count-1];
                     if(start-last.Right>w*.85||Math.Abs(last.Width-w)>w*.13)group.Clear();
@@ -459,11 +465,42 @@ public partial class Vision {
         }
         return tile;
     }
+    HandTile ReplayTile(Bitmap b,Rectangle box){
+        // MAKA's orange played-tile label covers the bottom of the glyph.
+        int rows=H;
+        for(int y=box.Top+box.Height/2;y<box.Bottom;y+=Math.Max(1,box.Height/64)){
+            int orange=0;
+            for(int n=1;n<10;n++){
+                var p=b.GetPixel(box.X+box.Width*n/10,y);
+                if(p.R>195&&p.G>55&&p.G<165&&p.R-p.G>80&&p.G-p.B>35)orange++;
+            }
+            if(orange>=6){rows=(y-box.Top)*H/box.Height-1;break;}
+        }
+        var paper=b.GetPixel(box.X+box.Width/10,box.Top+box.Height/12);
+        bool tinted=paper.R>200&&paper.R-paper.G>30&&Math.Abs(paper.G-paper.B)<10;
+        if(rows==H&&!tinted)return Standing(b,box);
+        if(!tinted)return Match(b,box,false,false,rows);
+        using(var patch=b.Clone(box,PixelFormat.Format24bppRgb))
+        using(var clean=new Bitmap(box.Width,box.Height))
+        using(var g=Graphics.FromImage(clean))
+        using(var attr=new ImageAttributes()){
+            var matrix=new ColorMatrix();matrix.Matrix11=(float)paper.R/Math.Max(1,(int)paper.G);
+            matrix.Matrix22=(float)paper.R/Math.Max(1,(int)paper.B);attr.SetColorMatrix(matrix);
+            var area=new Rectangle(Point.Empty,box.Size);
+            g.DrawImage(patch,area,0,0,box.Width,box.Height,GraphicsUnit.Pixel,attr);
+            var t=Match(clean,area,false,false,rows);t.Face=box;return t;
+        }
+    }
     public Frame Read(Bitmap b) {
         var f=new Frame();if(b.Width<380||b.Height<210)return f;
         var pixels=new Pixels(b);f.Replay=HasReplayBar(pixels);
+        pixels.ReplayHand=f.Replay;
         var row=FindRow(pixels);
-        foreach(var r in row)f.Row.Add(CurrentFace(b,pixels,r,false));
+        foreach(var r in row){
+            var t=f.Replay?ReplayTile(b,r):null;
+            f.Row.Add(t!=null&&t.Accepted?t:CurrentFace(b,pixels,r,false));
+        }
+        pixels.ReplayHand=false;
         // A toolbar edge can extend the detected row by one at the left.
         // Drop it only when the remaining row starts at the real hand anchor
         // and independently agrees with every visible meld.
@@ -474,11 +511,11 @@ public partial class Vision {
         ReadGroups(b,pixels,f,row);
         if(row.Count>0){
             var view=ButtonReader.Viewport(b.Size);var sideways=new bool[4];
-            f.Rivers=ReadRivers(b,pixels,sideways);
+            f.Rivers=ReadRivers(b,pixels,sideways,f.UnreadRiverPlaces);
             f.OpponentGroups=ReadOpponents(b,pixels);
             f.Riichi=ReadSticks(view,pixels);
             for(int seat=0;seat<4;seat++)if(sideways[seat]&&ColoredStick(view,pixels,seat))f.Riichi[seat]=true;
-            f.SeatWind=ReadSeatWind(view,pixels);
+            f.SeatWind=ReadSeatWind(view,pixels);f.RoundWind=ReadRoundWind(view,pixels);
             ReadIndicators(b,pixels,f);
         }
         return f;

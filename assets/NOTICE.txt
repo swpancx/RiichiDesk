@@ -1,9 +1,10 @@
 Tile classification references
 
 The flat-atlas.png reference contains isolated and normalized tile faces from
-the user's prior table demonstration. It contains no full table screenshot.
+the user's table demonstrations and replay review images. It contains no full table screenshot.
 meld-man.png contains isolated character-suit meld faces normalized from
-two additional screenshots supplied by the user.
+additional screenshots supplied by the user, including a sideways two of characters.
+Round wind recognition uses small normalized stroke masks of the public round label.
 
 Images in atlas.png were selected from pjura/mahjong_souls_tiles (revision
 8c0f22e), published under Apache License 2.0. The images have been cropped,

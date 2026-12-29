@@ -23,7 +23,7 @@ public partial class Strategy {
     // Find valid meld decompositions so e.g. three identical tiles used by
     // sequences aren't scored as a triplet. Choose the highest supported value.
     static void ScoreSets(int[] c,int[] seq,int sets,int concealedTriplets,int fu,int pair,int last,int waitFu,
-                          int baseHan,int bonus,bool closed,bool tsumo,int seatWind,int outsideHan,ref int best){
+                          int baseHan,int bonus,bool closed,bool tsumo,Frame f,int outsideHan,ref int best){
         int i=Array.FindIndex(c,n=>n>0);
         if(i<0){
             if(waitFu<0)return; // the winning tile must belong to one concealed group or the pair
@@ -32,27 +32,27 @@ public partial class Strategy {
             for(int k=0;k<7;k++)if(seq[k]>0&&seq[9+k]>0&&seq[18+k]>0){han+=closed?2:1;break;}
             for(int k=0;k<27;k+=9)if(seq[k]>0&&seq[k+3]>0&&seq[k+6]>0){han+=closed?2:1;break;}
             if(closed&&seq.Any(n=>n>=2))han++;
-            bool pinfu=closed&&sets==0&&pair<27&&waitFu==0;
+            bool pinfu=closed&&sets==0&&(pair<27||f.SeatWind>=27&&f.RoundWind>=27&&f.HonorHan(pair)==0)&&waitFu==0;
             if(pinfu)han++;
-            int rounded=pinfu?(tsumo?20:30):Math.Max(30,10*((fu+waitFu+(tsumo?2:closed?10:0)+(pair>=31||pair==seatWind?2:0)+9)/10));
-            if(han>0)best=Math.Max(best,Payment(han+bonus,rounded,tsumo,seatWind==27));
+            int rounded=pinfu?(tsumo?20:30):Math.Max(30,10*((fu+waitFu+(tsumo?2:closed?10:0)+2*f.HonorHan(pair)+9)/10));
+            if(han>0)best=Math.Max(best,Payment(han+bonus,rounded,tsumo,f.SeatWind==27));
             return;
         }
         if(c[i]>=3){
             c[i]-=3;
-            int tripletFu=Outside(i)?4:2,han=baseHan+(i>=31||i==seatWind?1:0),outside=Outside(i)?outsideHan:0;
-            ScoreSets(c,seq,sets+1,concealedTriplets+1,fu+2*tripletFu,pair,last,waitFu,han,bonus,closed,tsumo,seatWind,outside,ref best);
+            int tripletFu=Outside(i)?4:2,han=baseHan+f.HonorHan(i),outside=Outside(i)?outsideHan:0;
+            ScoreSets(c,seq,sets+1,concealedTriplets+1,fu+2*tripletFu,pair,last,waitFu,han,bonus,closed,tsumo,f,outside,ref best);
             if(i==last&&waitFu<0)
-                ScoreSets(c,seq,sets+1,concealedTriplets+(tsumo?1:0),fu+tripletFu*(tsumo?2:1),pair,last,0,han,bonus,closed,tsumo,seatWind,outside,ref best);
+                ScoreSets(c,seq,sets+1,concealedTriplets+(tsumo?1:0),fu+tripletFu*(tsumo?2:1),pair,last,0,han,bonus,closed,tsumo,f,outside,ref best);
             c[i]+=3;
         }
         if(i<27&&i%9<=6&&c[i+1]>0&&c[i+2]>0){
             c[i]--;c[i+1]--;c[i+2]--;seq[i]++;
             int outside=i%9==0||i%9==6?outsideHan:0;
-            ScoreSets(c,seq,sets,concealedTriplets,fu,pair,last,waitFu,baseHan,bonus,closed,tsumo,seatWind,outside,ref best);
+            ScoreSets(c,seq,sets,concealedTriplets,fu,pair,last,waitFu,baseHan,bonus,closed,tsumo,f,outside,ref best);
             if(waitFu<0&&last>=i&&last<=i+2){
                 bool narrow=last==i+1||i%9==0&&last==i+2||i%9==6&&last==i;
-                ScoreSets(c,seq,sets,concealedTriplets,fu,pair,last,narrow?2:0,baseHan,bonus,closed,tsumo,seatWind,outside,ref best);
+                ScoreSets(c,seq,sets,concealedTriplets,fu,pair,last,narrow?2:0,baseHan,bonus,closed,tsumo,f,outside,ref best);
             }
             c[i]++;c[i+1]++;c[i+2]++;seq[i]--;
         }
@@ -70,7 +70,7 @@ public partial class Strategy {
         foreach(var group in f.Groups){
             int id=Tiles.Base(group.Ids[0]);
             if(group.Ids.Any(v=>Tiles.Base(v)!=id)){seq[group.Ids.Min(v=>Tiles.Base(v))]++;continue;}
-            sets++;if(id>=31||id==f.SeatWind)yaku++;
+            sets++;yaku+=f.HonorHan(id);
             if(group.Called<0)concealed++;
             fu+=(Outside(id)?4:2)*(group.Ids.Length==4?4:1)*(group.Called<0?2:1);
         }
@@ -81,8 +81,8 @@ public partial class Strategy {
             c[i]-=2;
             // The yaku gate is checked independently before adding bonus han.
             int outside=Outside(i)?outsideHan:0;
-            ScoreSets(c,seq,sets,concealed,fu,i,last,-1,yaku,bonus,closed,tsumo,f.SeatWind,outside,ref best);
-            if(i==last)ScoreSets(c,seq,sets,concealed,fu,i,last,2,yaku,bonus,closed,tsumo,f.SeatWind,outside,ref best);
+            ScoreSets(c,seq,sets,concealed,fu,i,last,-1,yaku,bonus,closed,tsumo,f,outside,ref best);
+            if(i==last)ScoreSets(c,seq,sets,concealed,fu,i,last,2,yaku,bonus,closed,tsumo,f,outside,ref best);
             c[i]+=2;
         }
         return best;
@@ -96,20 +96,65 @@ public partial class Strategy {
         int discards=f.RiverIds.Length;
         return dealerDiscard||waits.Outs<=4||discards>=(waits.Draws.Count>=3?40:24);
     }
+    bool Furiten(int[] c,int[] known,int open,Choice waits,HashSet<int> discarded){
+        if(waits.Draws.Any(discarded.Contains))return true;
+        foreach(int id in discarded.Where(d=>known[d]>=4&&c[d]<4)){
+            c[id]++;bool complete=Shanten(c,open)<0;c[id]--;
+            if(complete)return true;
+        }
+        return false;
+    }
+    // A narrow, already scoring wait can take ron now and still declare
+    // after a draw that at least doubles its live winning tiles.
+    Return[][] DamaImprovements(Frame f,int[] c,int[] known,Choice waits,HashSet<int> discarded,int red,int pool,int turns){
+        int mangan=f.SeatWind==27?12000:8000;
+        if(waits.Draws.Count!=1||waits.Outs>4||waits.MinimumDamaRon*4<mangan||
+           waits.MinimumDamaRon>=mangan||f.EstimatedWall<32||turns<2||f.Riichi.Skip(1).Any(r=>r))return null;
+        var options=new Return[34][];
+        int redMask=ConcealedReds(f,waits.Tile);
+        int improvements=0;
+        for(int draw=0;draw<34;draw++){
+            int live=4-known[draw];
+            if(live<=0||waits.Draws.Contains(draw))continue;
+            c[draw]++;known[draw]++;
+            for(int cut=0;cut<34;cut++){
+                if(c[cut]==0||cut==draw)continue;
+                c[cut]--;
+                var next=Shanten(c,f.Open)==0?Evaluate13(c,known,f.Open):null;
+                if(next!=null&&next.Draws.Count>=2&&next.Outs>=Math.Max(6,2*waits.Outs)){
+                    bool added=discarded.Add(cut);
+                    var one=Furiten(c,known,f.Open,next,discarded)?new Return():
+                        ReadyValue(f,c,known,next,pool-1,1,red-(DropsRed(cut,c,redMask)?1:0),discarded);
+                    if(added)discarded.Remove(cut);
+                    if(one.Chance>0){
+                        if(options[draw]==null)options[draw]=new Return[turns];
+                        for(int t=1;t<turns;t++){
+                            double chance=1-Math.Pow(1-one.Chance,t);
+                            double points=chance*one.Points/one.Chance-1000*(1-chance);
+                            if(points>options[draw][t].Points)options[draw][t]=new Return{Chance=chance,Points=points};
+                        }
+                    }
+                }
+                c[cut]++;
+            }
+            c[draw]--;known[draw]--;
+            if(options[draw]!=null&&options[draw][turns-1].Points>0)improvements+=live;
+        }
+        return improvements>=2*waits.Outs?options:null;
+    }
     Return ReadyValue(Frame f,int[] c,int[] known,Choice waits,int pool,int turns,int red,HashSet<int> discarded,bool compareDeclaration=false){
         if(turns<=0||pool==0)return new Return();
-        bool furiten=waits.Draws.Any(discarded.Contains);double ron=0,self=0,ronPoints=0,selfPoints=0;
-        if(!furiten)foreach(int id in discarded.Where(d=>known[d]>=4&&c[d]<4)){
-            c[id]++;furiten=Shanten(c,f.Open)<0;c[id]--;if(furiten)break;
-        }
+        bool furiten=Furiten(c,known,f.Open,waits,discarded);double ron=0,self=0,ronPoints=0,selfPoints=0;
         bool canDeclare=f.Closed&&(f.Riichi[0]||f.MayDeclare);
+        Return[][] upgrades=null;
         if(compareDeclaration&&canDeclare&&!f.Riichi[0]&&!furiten&&waits.Outs>0){
             int minimum=int.MaxValue;
             foreach(int w in waits.Draws){
                 c[w]++;minimum=Math.Min(minimum,WinValue(f,c,w,red,false,false,false));c[w]--;
             }
             waits.MinimumDamaRon=minimum;
-            waits.PreferDama=KeepDama(f,waits);
+            upgrades=DamaImprovements(f,c,known,waits,discarded,red,pool,turns);
+            waits.PreferDama=KeepDama(f,waits)||upgrades!=null;
         }
         bool declare=canDeclare&&!waits.PreferDama;
         foreach(int w in waits.Draws){
@@ -120,10 +165,31 @@ public partial class Strategy {
         // Each cycle models one own draw and one effective random opponent
         // discard opportunity across the other three seats.
         double pr=ron/pool,per=pr+(1-pr)*self/pool;
+        if(upgrades!=null){
+            var result=new Return();
+            var immediate=new Return{Chance=per,Points=(ronPoints+(1-pr)*selfPoints)/pool};
+            for(int t=0;t<turns;t++){
+                var next=immediate;
+                next.Add(result,1-per);
+                for(int draw=0;draw<34;draw++)if(upgrades[draw]!=null&&upgrades[draw][t].Points>result.Points){
+                    double weight=(1-pr)*(4-known[draw])/pool;
+                    next.Add(upgrades[draw][t],weight);next.Add(result,-weight);
+                }
+                result=next;
+            }
+            return result;
+        }
         double chance=1-Math.Pow(1-per,turns);
         return new Return{Chance=chance,Points=per>0?chance*(ronPoints+(1-pr)*selfPoints)/(pool*per):0};
     }
-    Return OneAway(Frame f,int[] c,int[] known,Choice a,int pool,int turns,int red,HashSet<int> discarded,int initialCut){
+    static int ConcealedReds(Frame f,int initialCut){
+        int mask=0;foreach(int id in f.Ids)if(id>=34&&id!=initialCut)mask|=1<<(id-34);
+        return mask;
+    }
+    static bool DropsRed(int cut,int[] remaining,int mask){
+        return cut<27&&cut%9==4&&remaining[cut]==0&&(mask&(1<<(cut/9)))!=0;
+    }
+    Return OneAway(Frame f,int[] c,int[] known,Choice a,int pool,int turns,int red,HashSet<int> discarded,int redMask,Return[] horizons=null){
         var result=new Return();if(pool<2||turns<2||a.Outs==0)return result;
         foreach(int draw in a.Draws){
             int copies=4-known[draw];known[draw]++;c[draw]++;
@@ -133,7 +199,7 @@ public partial class Strategy {
                 if(Shanten(c,f.Open)==0){
                     var waits=Evaluate13(c,known,f.Open);
                     bool added=discarded.Add(cut);
-                    bool losesRed=cut<27&&cut%9==4&&c[cut]==0&&f.Ids.Count(id=>id>=34&&Tiles.Base(id)==cut)>(initialCut>=34&&Tiles.Base(initialCut)==cut?1:0);
+                    bool losesRed=DropsRed(cut,c,redMask);
                     int keptRed=red-(losesRed?1:0);
                     var one=ReadyValue(f,c,known,waits,pool-1,1,keptRed,discarded);
                     for(int t=1;t<turns&&one.Chance>0;t++){
@@ -145,43 +211,350 @@ public partial class Strategy {
                 c[cut]++;
             }
             c[draw]--;known[draw]--;
-            for(int miss=0;miss<turns-1;miss++)result.Add(best[turns-1-miss],Math.Pow(1-(double)a.Outs/pool,miss)*copies/pool);
+            for(int h=horizons==null?turns:2;h<=turns;h++){
+                double weight=(double)copies/pool;
+                for(int left=h-1;left>0;left--){
+                    if(h==turns)result.Add(best[left],weight);
+                    if(horizons!=null)horizons[h].Add(best[left],weight);
+                    weight*=1-(double)a.Outs/pool;
+                }
+            }
         }
         return result;
     }
+    Return WithStandardRoute(Frame f,int[] c,int[] known,Choice a,int pool,int turns,int red,HashSet<int> discarded,int redMask,Return direct){
+        // Five pairs can be closer than the regular hand. On the first draw
+        // that advances either route, credit a change of plan only for its
+        // incremental value over keeping the pairs.
+        if(pool<3||turns<3||f.Open!=0||c.Count(n=>n>=2)!=5||StandardShanten(c,0)!=2)return direct;
+        var previous=new Return[turns];var delta=new Return[turns];
+        OneAway(f,c,known,a,pool,turns-1,red,discarded,redMask,previous);
+        int alternativeCopies=0;
+        for(int draw=0;draw<34;draw++){
+            int copies=4-known[draw];if(copies<=0||a.Draws.Contains(draw))continue;
+            c[draw]++;
+            if(StandardShanten(c,0)!=1){c[draw]--;continue;}
+            alternativeCopies+=copies;
+            known[draw]++;c[draw]--;
+            bool added=discarded.Add(draw);
+            var best=new Return[turns];
+            OneAway(f,c,known,a,pool-1,turns-1,red,discarded,redMask,best);
+            if(added)discarded.Remove(draw);
+            c[draw]++;
+            for(int cut=0;cut<34;cut++)if(cut!=draw&&c[cut]>0){
+                c[cut]--;
+                if(StandardShanten(c,0)==1){
+                    var next=Evaluate13(c,known);
+                    bool loses=DropsRed(cut,c,redMask);
+                    added=discarded.Add(cut);
+                    var values=new Return[turns];
+                    OneAway(f,c,known,next,pool-1,turns-1,red-(loses?1:0),discarded,loses?redMask&~(1<<(cut/9)):redMask,values);
+                    if(added)discarded.Remove(cut);
+                    for(int t=2;t<turns;t++)if(values[t].Points>best[t].Points)best[t]=values[t];
+                }
+                c[cut]++;
+            }
+            for(int t=2;t<turns;t++){
+                delta[t].Add(best[t],(double)copies/pool);
+                delta[t].Add(previous[t],-(double)copies/pool);
+            }
+            c[draw]--;known[draw]--;
+        }
+        double blank=1-(double)(a.Outs+alternativeCopies)/pool,priorBlanks=1;
+        for(int t=turns-1;t>=2;t--){direct.Add(delta[t],priorBlanks);priorBlanks*=blank;}
+        return direct;
+    }
+    static readonly int[][] SequenceYaku=Enumerable.Range(0,7).Select(i=>new[]{i,i+9,i+18})
+        .Concat(Enumerable.Range(0,3).Select(s=>new[]{9*s,9*s+3,9*s+6})).ToArray();
+    static bool Triplet(TileGroup g){return g.Ids.All(id=>Tiles.Base(id)==Tiles.Base(g.Ids[0]));}
+    static bool HasHonorSet(Frame f,int[] c){
+        return Enumerable.Range(27,7).Any(i=>f.HonorHan(i)>0&&c[i]>=3)||
+            f.Groups.Any(g=>Triplet(g)&&f.HonorHan(Tiles.Base(g.Ids[0]))>0);
+    }
+    public bool EstablishedOpenYaku(Frame f,int[] c){
+        if(HasHonorSet(f,c))return true;
+        var all=(int[])c.Clone();foreach(int id in f.Meld)all[Tiles.Base(id)]++;
+        return SuitHan(all,false)>0||Ends.All(i=>all[i]==0);
+    }
+    // Distance to an ordinary open winning hand with a named yaku. A route
+    // requiring a dragon/wind triplet can only reserve copies still available.
+    public int OpenYakuDistance(Frame f,int[] c,int[] known,bool requireAnchor=false){
+        int honors=requireAnchor?HonorRoutes(c,2):127;
+        return OpenYakuDistance(f,c,known,honors);
+    }
+    static int HonorRoutes(int[] c,int minimum){
+        int mask=0;
+        for(int i=27;i<34;i++)if(c[i]>=minimum)mask|=1<<(i-27);
+        return mask;
+    }
+    int OpenYakuDistance(Frame f,int[] c,int[] known,int honors){
+        int open=f.Open,ordinary=StandardShanten(c,open);
+        if(f.Closed||HasHonorSet(f,c))return ordinary;
+        int best=13;
+        if(open<4)for(int i=27;i<34;i++){
+            if(f.HonorHan(i)==0||(honors&(1<<(i-27)))==0)continue;
+            int need=3-c[i];if(need>Math.Max(0,4-known[i]))continue;
+            int held=c[i];c[i]=0;best=Math.Min(best,need+StandardShanten(c,open+1));c[i]=held;
+        }
+        if(f.Meld.All(id=>!Outside(Tiles.Base(id)))){
+            var simple=(int[])c.Clone();foreach(int id in Ends)simple[id]=0;
+            best=Math.Min(best,StandardShanten(simple,open));
+        }
+        if(f.Groups.All(g=>g.Ids.Any(id=>Outside(Tiles.Base(id)))))
+            best=Math.Min(best,StandardShanten(c,open,true));
+        for(int suit=0;suit<3;suit++)if(f.Meld.All(id=>Tiles.Base(id)>=27||Tiles.Base(id)/9==suit)){
+            var flush=(int[])c.Clone();for(int i=0;i<27;i++)if(i/9!=suit)flush[i]=0;
+            best=Math.Min(best,StandardShanten(flush,open));
+        }
+        if(f.Groups.All(Triplet)){
+            var available=Enumerable.Range(0,34).Where(i=>c[i]+Math.Max(0,4-known[i])>=3)
+                .OrderByDescending(i=>Math.Min(3,c[i])).ToArray();
+            for(int pair=0;pair<34;pair++)if(c[pair]+Math.Max(0,4-known[pair])>=2){
+                var sets=available.Where(i=>i!=pair).Take(4-open).ToArray();
+                if(sets.Length==4-open)best=Math.Min(best,13-3*open-Math.Min(2,c[pair])-sets.Sum(i=>Math.Min(3,c[i])));
+            }
+        }
+        var exposed=f.Groups.Where(g=>!Triplet(g)).Select(g=>g.Ids.Min(id=>Tiles.Base(id))).ToArray();
+        foreach(var pattern in SequenceYaku){
+            var missing=pattern.Where(lo=>!exposed.Contains(lo)).ToArray();
+            if(open+missing.Length>4)continue;
+            var left=(int[])c.Clone();int need=0;bool possible=true;
+            foreach(int lo in missing)for(int i=lo;i<lo+3;i++){
+                if(left[i]>0)left[i]--;else if(known[i]<4)need++;else possible=false;
+            }
+            if(possible)best=Math.Min(best,need+StandardShanten(left,open+missing.Length));
+        }
+        return Math.Max(ordinary,best);
+    }
+    // Retained dora only scores if its tile survives into the final hand.
+    // For a loose terminal, price the actual live draws that connect it.
+    static double RetainedTerminal(int i,int[] c,int[] known,int pool,int turns){
+        if(c[i]>=3)return 1;
+        int step=i%9==0?1:-1,near=i+step,far=i+2*step;
+        if(c[near]>0&&c[far]>0)return 1;
+        int same=Math.Max(0,4-known[i]);
+        if(c[i]==2)return .70+.30*(1-Math.Pow(1-(double)same/pool,turns));
+        int a=Math.Max(0,4-known[near]),b=Math.Max(0,4-known[far]);
+        int good=same+(c[near]>0?b:0)+(c[far]>0?a:0);
+        double keep=1-Math.Pow(1-Math.Min(1,(double)good/pool),turns);
+        if(c[near]+c[far]==0)keep+=(1-keep)*(1-Math.Pow(1-(double)a/pool,turns))*(1-Math.Pow(1-(double)b/pool,turns));
+        return keep;
+    }
+    Return OpenDevelopment(Frame f,int[] c,int[] known,Choice a,int pool,int turns,int red,int redMask,HashSet<int> discarded,Return ordinary){
+        if(f.Closed||HasHonorSet(f,c))return ordinary;
+        int legal=OpenYakuDistance(f,c,known);
+        a.YakuDistance=legal;
+        if(turns<2||pool==0)return ordinary;
+        if(legal<1||legal==a.Distance&&a.Distance<=1&&ordinary.Points>0)return ordinary;
+        if(legal>=turns)return a.Distance<=1?ordinary:new Return();
+        var route=new Choice{Distance=legal};
+        for(int id=0;id<34;id++){
+            int copies=4-known[id];if(copies<=0)continue;
+            known[id]++;c[id]++;
+            if(OpenYakuDistance(f,c,known)<legal){route.Outs+=copies;route.Draws.Add(id);}
+            c[id]--;known[id]--;
+        }
+        int outs=route.Outs;
+        if(outs==0)return a.Distance<=1?ordinary:new Return();
+        if(legal==1){
+            var scored=OneAway(f,c,known,route,pool,turns,red,discarded,redMask);
+            return a.Distance<=1&&ordinary.Points>scored.Points?ordinary:scored;
+        }
+        // When a structurally fast hand has locked out riichi and tanyao,
+        // count improvements to a scoring shape, including a change of wait.
+        var progress=new double[legal+2];progress[0]=1;
+        for(int t=0;t<turns;t++)for(int j=legal;j>=0;j--){
+            double useful=j==0?outs:j==legal?6:Math.Min(14,outs);
+            double advance=progress[j]*Math.Min(1,useful/Math.Max(1,pool-j));
+            progress[j]-=advance;progress[j+1]+=advance;
+        }
+        int fixedBonus=f.Meld.Sum(id=>f.Bonus(id)),han=1;
+        var all=(int[])c.Clone();foreach(int id in f.Meld)all[Tiles.Base(id)]++;
+        han=Math.Max(han,SuitHan(all,false));
+        double kept=0;
+        for(int i=0;i<34;i++)if(c[i]>0){
+            int bonus=c[i]*f.Bonus(i);
+            if(i<27&&i%9==4&&(redMask&(1<<(i/9)))!=0)bonus++;
+            if(bonus==0)continue;
+            int held=c[i];c[i]=0;int useful=Math.Min(held,Math.Max(0,OpenYakuDistance(f,c,known)-legal));c[i]=held;
+            double share=(double)useful/held;
+            if(i<27&&Outside(i))share*=RetainedTerminal(i,c,known,pool,turns);
+            kept+=bonus*share;
+        }
+        int low=(int)kept;double part=kept-low;
+        double total=(1-part)*Payment(han+fixedBonus+low,30,false,f.SeatWind==27)+part*Payment(han+fixedBonus+low+1,30,false,f.SeatWind==27);
+        double chance=progress[legal+1];
+        var recovery=new Return{Chance=chance,Points=chance*total};
+        return a.Distance<=1&&ordinary.Points>recovery.Points?ordinary:recovery;
+    }
+    static double DoraConnection(int[] c,int d,int[] known,int pool,int turns){
+        if(c[d]>=2)return 1;
+        double best=0;
+        for(int lo=Math.Max(d-d%9,d-2);lo<=Math.Min(d-d%9+6,d);lo++){
+            double way=1;bool connected=false;
+            for(int i=lo;i<lo+3;i++)if(i!=d){
+                if(c[i]>0)connected=true;
+                else way*=1-Math.Pow(1-(double)Math.Max(0,4-known[i])/pool,turns);
+            }
+            if(connected)best=Math.Max(best,way);
+        }
+        return best;
+    }
+    // A surplus tile can still form a two-sided block on a later draw.
+    // Weight that option by live neighbors, including dead central tiles.
+    static int ConnectingCopies(int cut,int[] remaining,int[] known){
+        if(cut>=27)return 0;
+        int total=0;
+        for(int i=Math.Max(cut-cut%9,cut-1);i<=Math.Min(cut-cut%9+8,cut+1);i++){
+            if(i==cut)continue;
+            int lo=Math.Min(cut,i)%9;
+            total+=Math.Max(0,4-known[i])*(lo>0&&lo<7?2:1);
+            if(remaining[i]>0)total+=2;
+        }
+        if(remaining[cut]>0)total+=Math.Max(0,4-known[cut]);
+        return total;
+    }
+    // Count sets of live tiles that could complete a shortest path. Extra
+    // tiles may be discarded later, so these are estimates of future width.
+    // Ascending tile order counts each physical combination once.
+    void CountImprovements(int[] c,int[] known,int first,int repeated,int depth,double weight,double[] ways){
+        for(int tile=first;tile<34;tile++){
+            int live=4-known[tile];
+            if(live<=0)continue;
+            c[tile]++;known[tile]++;
+            if(Shanten(c)==3-depth){
+                int count=tile==first?repeated+1:1;
+                double next=weight*live/count;
+                ways[depth]+=next;
+                if(depth<4)CountImprovements(c,known,tile,count,depth+1,next,ways);
+            }
+            c[tile]--;known[tile]--;
+        }
+    }
+    static bool DeepForecast(Frame f,int distance,int turns){
+        return distance==3&&turns>6&&f.Open==0&&!f.Riichi.Skip(1).Any(r=>r);
+    }
     Return Distant(Frame f,int[] c,int[] known,Choice a,int pool,int turns,int red){
         if(turns<=a.Distance||a.Outs==0)return new Return();
-        if(a.Distance==2){
-            // Weight each surviving one-shanten shape by the remaining copies
-            // of its improving draw. The later winning wait is still estimated.
+        bool modelThree=DeepForecast(f,a.Distance,turns);
+        double third=12,winning=8;
+        if(a.Distance==2||modelThree){
             a.NextOuts=(double)TwoDrawWays(c,known,a,f.Open)/a.Outs;
+        }
+        // Seven pairs has to release a singleton after each improvement.
+        // Pooling all four future draws would let it choose that discard in
+        // hindsight. Use the committed two-draw estimate on mixed routes.
+        bool pairsRoute=modelThree&&6-c.Count(n=>n>=2)+Math.Max(0,7-c.Count(n=>n>0))==a.Distance;
+        if(pairsRoute&&StandardShanten(c,0)>a.Distance){
+            third=9;winning=3;
+        }else if(modelThree&&!pairsRoute){
+            var ways=new double[5];
+            CountImprovements(c,known,0,0,1,1,ways);
+            third=ways[2]>0?3*ways[3]/ways[2]:0;
+            winning=ways[3]>0?4*ways[4]/ways[3]:0;
         }
         var p=new double[a.Distance+2];p[0]=1;
         for(int t=0;t<turns;t++)for(int j=a.Distance;j>=0;j--){
-            double outs=j==0?a.Outs:j==a.Distance?8:a.Distance==2?a.NextOuts:12;
+            double outs=j==0?a.Outs+(t>0?a.UpgradeOuts:0):j==a.Distance?winning:
+                j==1&&(a.Distance==2||modelThree)?a.NextOuts:third;
             double rate=Math.Min(1,outs/Math.Max(1,pool-j));
             double next=p[j]*rate;p[j]-=next;p[j+1]+=next;
         }
         var all=(int[])c.Clone();foreach(int id in f.Meld)all[Tiles.Base(id)]++;
-        int han=f.Closed?1:0;han+=SuitHan(all,f.Closed)+Enumerable.Range(31,3).Count(i=>all[i]>=3);
-        if(f.SeatWind>=27&&all[f.SeatWind]>=3)han++;
+        int han=f.Closed?1:0;han+=SuitHan(all,f.Closed)+Enumerable.Range(27,7).Where(i=>all[i]>=3).Sum(i=>f.HonorHan(i));
+
         if(Enumerable.Range(0,34).All(i=>!Outside(i)||all[i]==0))han++;
-        // Unresolved open yaku are discounted until the future shape is known.
-        double chance=p.Last()*(han==0?.35:1);
+        int legal=f.Closed?a.Distance:OpenYakuDistance(f,c,known);
+        double chance=p.Last()*(han==0?.70*Math.Pow(.22,Math.Max(0,legal-a.Distance)):1);
         int bonus=red;for(int i=0;i<34;i++)bonus+=all[i]*f.Bonus(i);
-        return new Return{Chance=chance,Points=chance*Payment(Math.Max(1,han)+bonus,30,false,f.SeatWind==27)};
+        int scoringHan=Math.Max(1,han)+bonus;
+        double points=Payment(scoringHan,30,false,f.SeatWind==27);
+        for(int i=0;i<34;i++)if(c[i]>0&&Outside(i)&&f.Bonus(i)>0){
+            // A terminal discarded on every closest all-simple route is worth
+            // less even when two or three copies are currently in the hand.
+            double keep=i<27?RetainedTerminal(i,c,known,pool,turns):c[i]>=2?1:
+                1-Math.Pow(1-(double)Math.Max(0,4-known[i])/pool,turns);
+            if(!f.Closed&&han==0){
+                int saved=c[i];c[i]=0;
+                if(OpenYakuDistance(f,c,known)==legal)keep*=.20;
+                c[i]=saved;
+            }
+            points-=(1-keep)*(Payment(scoringHan,30,false,f.SeatWind==27)-
+                Payment(scoringHan-c[i]*f.Bonus(i),30,false,f.SeatWind==27));
+        }
+        points=Math.Max(Payment(Math.Max(1,han),30,false,f.SeatWind==27),points);
+        foreach(int draw in a.Draws.Where(i=>f.Bonus(i)>0))
+            points+=(double)(4-known[draw])/a.Outs*(Payment(scoringHan+f.Bonus(draw),30,false,f.SeatWind==27)-Payment(scoringHan,30,false,f.SeatWind==27));
+        for(int d=0;d<27;d++)if(f.Bonus(d)>0&&!a.Draws.Contains(d)&&known[d]<4){
+            double pick=1-Math.Pow(1-(double)(4-known[d])/pool,turns);
+            points+=pick*DoraConnection(c,d,known,pool,turns)*
+                (Payment(scoringHan+f.Bonus(d),30,false,f.SeatWind==27)-Payment(scoringHan,30,false,f.SeatWind==27));
+        }
+        for(int i=27;i<34;i++)if(c[i]>0&&c[i]<3&&f.HonorHan(i)>0&&4-known[i]>=3-c[i]){
+            // A singleton must first be paired on our own draw. Only then
+            // can the remaining copies be claimed on an opponent's discard.
+            int live=4-known[i];
+            double pick=1-Math.Pow(1-(double)live/pool,3*turns);
+            if(c[i]==1){
+                pick=0;double miss=1,first=(double)live/pool;
+                for(int t=1;t<turns;t++){
+                    pick+=miss*first*(1-Math.Pow(1-(double)(live-1)/(pool-1),3*(turns-t)));
+                    miss*=1-first;
+                }
+            }
+            points+=pick*(Payment(scoringHan+f.HonorHan(i),30,false,f.SeatWind==27)-Payment(scoringHan,30,false,f.SeatWind==27));
+        }
+        int outside=Ends.Sum(i=>c[i]);
+        if(a.Distance==2&&outside>0&&outside<=a.Distance&&f.Meld.All(id=>!Outside(Tiles.Base(id)))){
+            var simple=(int[])c.Clone();foreach(int i in Ends)simple[i]=0;
+            var route=Evaluate13(simple,known,f.Open);
+            if(route.Distance==a.Distance){
+                double share=(double)route.Draws.Where(i=>!Outside(i)&&a.Draws.Contains(i)).Sum(i=>4-known[i])/a.Outs;
+                if(a.Distance==2&&a.NextOuts>0){
+                    // After the first advance discard an outside tile. Count
+                    // simple second draws that actually reach all-simple tenpai.
+                    int paths=0;
+                    foreach(int draw in route.Draws.Where(i=>!Outside(i)&&a.Draws.Contains(i))){
+                        int copies=4-known[draw];simple[draw]++;known[draw]++;
+                        paths+=copies*Evaluate13(simple,known,f.Open).Draws.Where(i=>!Outside(i)).Sum(i=>4-known[i]);
+                        simple[draw]--;known[draw]--;
+                    }
+                    share=Math.Min(1,paths/(a.Outs*a.NextOuts));
+                }
+                int keptBonus=bonus-Ends.Sum(i=>c[i]*f.Bonus(i));
+                double tanyao=Payment(han+1+keptBonus,30,false,f.SeatWind==27);
+                points+=Math.Max(0,tanyao-points)*share;
+            }
+        }
+        return new Return{Chance=chance,Points=chance*points};
     }
-    void Estimate(Frame f,List<Choice> choices){
+    internal static int ForecastTurns(Frame f,int distance){
+        int remaining=Math.Max(0,(73-f.RiverIds.Length-f.ExposedIds.Length/3-f.Open)/4);
+        return Math.Min(f.Closed&&distance>=3?12:6,remaining);
+    }
+    void Estimate(Frame f,List<Choice> choices,int? forecast){
         int[] known=f.Known,c=Tiles.Counts(f.Ids);int pool=known.Sum(n=>Math.Max(0,4-n));
-        int turns=Math.Min(6,Math.Max(0,(73-f.RiverIds.Length-f.ExposedIds.Length/3-f.Open)/4));
         bool lastDiscard=f.LastDiscard(known);
-        if(lastDiscard)turns=0;
         var discarded=new HashSet<int>(f.EarlierDiscards.Concat(f.Rivers).Where(t=>t.Seat==0).Select(t=>Tiles.Base(t.Id)));
+        int nearest=choices.Min(a=>a.Distance);
+        int turns=lastDiscard?0:forecast??ForecastTurns(f,nearest);
         foreach(var a in choices){
             int cut=Tiles.Base(a.Tile);c[cut]--;bool added=discarded.Add(cut);
             int red=f.Ids.Concat(f.Meld).Count(i=>i>=34)-(a.Tile>=34?1:0);
+            if(a.Distance==nearest&&(nearest==2&&turns>2||DeepForecast(f,nearest,turns)))
+                a.UpgradeOuts=UpgradeAfterMiss(f,c,known,a,pool,ConcealedReds(f,a.Tile));
             var r=pool==0?new Return():a.Distance==0?ReadyValue(f,c,known,a,pool,turns,red,discarded,true):
-                a.Distance==1?OneAway(f,c,known,a,pool,turns,red,discarded,a.Tile):Distant(f,c,known,a,pool,turns,red);
+                a.Distance==1?OneAway(f,c,known,a,pool,turns,red,discarded,ConcealedReds(f,a.Tile)):Distant(f,c,known,a,pool,turns,red);
+            if(a.Distance==1)r=WithStandardRoute(f,c,known,a,pool,turns,red,discarded,ConcealedReds(f,a.Tile),r);
+            r=OpenDevelopment(f,c,known,a,pool,turns,red,ConcealedReds(f,a.Tile),discarded,r);
+            // The deeper forecast already counts the suited connections
+            // and potential pairs lost by cutting this tile.
+            if(f.Closed&&a.Distance>=2&&r.Chance>0&&!DeepForecast(f,a.Distance,turns)){
+                double option=(double)ConnectingCopies(cut,c,known)/Math.Max(1,pool);
+                if(cut>=27&&f.HonorHan(cut)>0)option+=(double)Math.Max(0,4-known[cut])*f.HonorHan(cut)/pool;
+                double keep=Math.Max(.80,1-option*.65);
+                r.Points*=keep;r.Chance*=keep;
+            }
             // Keeping tenpai instead of noten swings at least 2500 points
             // conditional on an exhaustive draw, even if the waits are dead.
             if(lastDiscard&&a.Distance==0){
@@ -196,11 +569,12 @@ public partial class Strategy {
             a.WinChance=r.Chance;a.Expected=r.Points;a.WinPoints=r.Chance>0?r.Points/r.Chance:0;
         }
     }
-    public double WaitExpectation(Frame f,bool replacement=false){
+    public double WaitExpectation(Frame f,bool replacement=false){return WaitExpectation(f,replacement,null);}
+    internal double WaitExpectation(Frame f,bool replacement,int? forecast){
         var known=f.Known;var c=Tiles.Counts(f.Ids);int pool=known.Sum(n=>Math.Max(0,4-n));
         if(pool==0)return 0;
-        int turns=Math.Min(6,Math.Max(0,(73-f.RiverIds.Length-f.ExposedIds.Length/3-f.Open)/4));
         int red=f.Ids.Concat(f.Meld).Count(id=>id>=34);var a=Evaluate13(c,known,f.Open);
+        int turns=forecast??ForecastTurns(f,a.Distance);
         var discards=new HashSet<int>(f.EarlierDiscards.Concat(f.Rivers).Where(t=>t.Seat==0).Select(t=>Tiles.Base(t.Id)));
         if(a.Distance==0){
             double ordinary=ReadyValue(f,c,known,a,pool,turns,red,discards,true).Points;
@@ -214,8 +588,15 @@ public partial class Strategy {
             return points+(1.0-(double)winners/pool)*ordinary;
         }
         if(replacement)turns++;
-        if(a.Distance==1)return OneAway(f,c,known,a,pool,turns,red,discards,-1).Points;
-        return Distant(f,c,known,a,pool,turns,red).Points;
+        if(a.Distance==1){
+            int mask=ConcealedReds(f,-1);
+            var direct=OneAway(f,c,known,a,pool,turns,red,discards,mask);
+            var result=WithStandardRoute(f,c,known,a,pool,turns,red,discards,mask,direct);
+            return OpenDevelopment(f,c,known,a,pool,turns,red,mask,discards,result).Points;
+        }
+        if(a.Distance==2&&turns>2||DeepForecast(f,a.Distance,turns))
+            a.UpgradeOuts=UpgradeAfterMiss(f,c,known,a,pool,ConcealedReds(f,-1));
+        return OpenDevelopment(f,c,known,a,pool,turns,red,ConcealedReds(f,-1),discards,Distant(f,c,known,a,pool,turns,red)).Points;
     }
 }
 }

@@ -7,6 +7,7 @@ namespace RiichiDesk {
 public class CallLine {
     public int A,B,Called,Distance,Value,Outs;
     public double Expected;
+    public bool UnclearYaku;
     public bool Matches(int a,int b){return (A==a&&B==b)||(A==b&&B==a);}
 }
 public class Move {
@@ -93,7 +94,9 @@ public class TablePilot {
     }
     static Frame WithTable(Frame repaired,Frame f){
         repaired.Buttons=f.Buttons;repaired.Rivers=f.Rivers;repaired.OpponentGroups=f.OpponentGroups;repaired.Riichi=f.Riichi;
-        repaired.SeatWind=f.SeatWind;repaired.Indicators=f.Indicators;repaired.FullPanel=f.FullPanel;repaired.FlashDora=f.FlashDora;repaired.PossiblePrompt=f.PossiblePrompt;return repaired;
+        repaired.PassedAfterRiichi=f.PassedAfterRiichi;repaired.PastRiver=f.PastRiver;repaired.EarlierDiscards=f.EarlierDiscards;
+        repaired.UnreadRiverPlaces=f.UnreadRiverPlaces;
+        repaired.SeatWind=f.SeatWind;repaired.RoundWind=f.RoundWind;repaired.Indicators=f.Indicators;repaired.FullPanel=f.FullPanel;repaired.FlashDora=f.FlashDora;repaired.PossiblePrompt=f.PossiblePrompt;return repaired;
     }
     static bool Simple(int i){return i<27&&i%9!=0&&i%9!=8;}
     int Incoming(Frame f){
@@ -108,10 +111,12 @@ public class TablePilot {
         return seen;
     }
     List<CallLine> Calls(Frame f,Command kind,int incoming){
-        string key=f.AnalysisKey+"|"+incoming+"|"+kind;List<CallLine> cached;
+        var offeredDiscard=f.Rivers.FirstOrDefault(t=>t.Highlighted&&t.Seat!=0&&t.Id==incoming);
+        string key=f.AnalysisKey+"|"+incoming+"|"+kind+"|"+(offeredDiscard==null?-1:offeredDiscard.Seat);List<CallLine> cached;
         if(callCache.TryGetValue(key,out cached))return cached;
         int[] c=Tiles.Counts(f.Ids),known=f.Known;
         int start=strategy.Shanten(c,f.Open);var options=new List<CallLine>();
+        int beforeYaku=f.Closed?start:strategy.OpenYakuDistance(f,c,known,true);
         for(int called=0;called<34;called++){
             if(incoming>=0&&called!=incoming)continue;
             if(incoming<0&&known[called]>=4)continue;
@@ -130,12 +135,14 @@ public class TablePilot {
                     options.Add(new CallLine{A=pair[0],B=pair[1],Called=called});continue;
                 }
                 var group=new TileGroup{Called=called,Ids=new[]{pair[0],pair[1],called}};
+                var projection=new Frame{Groups=f.Groups.Concat(new[]{group}).ToList(),Meld=f.Meld.Concat(group.Ids).ToArray(),
+                    SeatWind=f.SeatWind,RoundWind=f.RoundWind};
                 c[pair[0]]--;c[pair[1]]--;
                 int best=9,outs=0;
                 known[called]++;
                 for(int d=0;d<34;d++)if(c[d]>0&&!group.Forbids(d)){
                     c[d]--;int distance=strategy.Shanten(c,f.Open+1);
-                    if(distance<=best){
+                    if(distance<=best&&strategy.OpenYakuDistance(projection,c,known,true)==distance){
                         int available=strategy.Evaluate13(c,known,f.Open+1).Outs;
                         outs=distance<best?available:Math.Max(outs,available);best=distance;
                     }
@@ -143,17 +150,18 @@ public class TablePilot {
                 }
                 known[called]--;
                 c[pair[0]]++;c[pair[1]]++;
-                bool dragon=kind==Command.Pon&&called>=31;
+                bool valueHonor=kind==Command.Pon&&f.HonorHan(called)>0;
                 bool simple=group.Ids.All(Simple)&&f.Meld.All(x=>Simple(Tiles.Base(x)))&&f.Ids.Count(x=>!Simple(Tiles.Base(x)))<=1;
-                bool supported=f.Groups.Any(g=>g.Ids.All(x=>Tiles.Base(x)==Tiles.Base(g.Ids[0]))&&Tiles.Base(g.Ids[0])>=31);
-                int gain=(start-best)*4+(dragon?4:0)+(simple||supported?2:0);
-                if(best>=start&&!dragon)gain=0;
-                if(f.Open==0&&!dragon&&!simple&&!supported)gain=0;
+                bool supported=f.Groups.Any(g=>g.Ids.All(x=>Tiles.Base(x)==Tiles.Base(g.Ids[0]))&&f.HonorHan(Tiles.Base(g.Ids[0]))>0);
+                int gain=(beforeYaku-best)*4+(valueHonor?4:0)+(simple||supported?2:0);
+                if(best>=beforeYaku&&!valueHonor)gain=0;
+                if(f.Closed&&!valueHonor&&!simple&&!supported)gain=0;
                 options.Add(new CallLine{A=pair[0],B=pair[1],Called=called,Distance=best,Value=outs==0?0:gain,Outs=outs});
             }
         }
         if(incoming>=0&&options.Count>0){
-            double pass=strategy.WaitExpectation(f);
+            int turns=Strategy.ForecastTurns(f,start);
+            double pass=strategy.WaitExpectation(f,false,turns);
             if(kind!=Command.Kan){
                 var variants=new List<CallLine>();
                 foreach(var line in options)
@@ -172,18 +180,38 @@ public class TablePilot {
                 }
                 used.Add(incoming);
                 var group=new TileGroup{Called=incoming,Ids=used.ToArray()};
-                var remove=f.Rivers.Where(t=>t.Seat!=0&&t.Id==incoming).OrderByDescending(t=>t.Highlighted).FirstOrDefault();
+                var remove=offeredDiscard??f.Rivers.FirstOrDefault(t=>t.Seat!=0&&t.Id==incoming);
                 var after=new Frame{Row=hand,Groups=f.Groups.Concat(new[]{group}).ToList(),Meld=f.Meld.Concat(used).ToArray(),
-                    SeatWind=f.SeatWind,Indicators=f.Indicators,FullPanel=f.FullPanel,FlashDora=f.FlashDora,OpponentGroups=f.OpponentGroups,
-                    Rivers=f.Rivers.Where(t=>t!=remove).ToList(),PastRiver=f.PastRiver,EarlierDiscards=f.EarlierDiscards,Riichi=f.Riichi};
+                    SeatWind=f.SeatWind,RoundWind=f.RoundWind,Indicators=f.Indicators,FullPanel=f.FullPanel,FlashDora=f.FlashDora,OpponentGroups=f.OpponentGroups,
+                    Rivers=f.Rivers.Where(t=>t!=remove).ToList(),PastRiver=f.PastRiver,EarlierDiscards=f.EarlierDiscards,Riichi=f.Riichi,PassedAfterRiichi=f.PassedAfterRiichi};
                 if(!after.Valid){line.Value=0;continue;}
-                if(kind==Command.Kan)line.Expected=strategy.WaitExpectation(after,true);
-                else{
-                    var best=strategy.Rank(after).FirstOrDefault(a=>!group.Forbids(a.Tile));
-                    line.Expected=best==null?0:best.Adjusted;
-                    if(best!=null){line.Distance=best.Distance;line.Outs=best.Outs;}
+                int[] retained=Tiles.Counts(after.Ids);
+                if(kind==Command.Kan){
+                    line.Distance=strategy.Shanten(retained,after.Open);
+                    // A new indicator helps opponents too. A third or fourth
+                    // exposed set also leaves fewer concealed tiles to defend.
+                    double exposure=(f.SeatWind==27?1.5:1)*(1+f.Riichi.Skip(1).Count(r=>r));
+                    // A kan on the preceding player's discard replaces our
+                    // imminent draw. Count the rinshan draw only once when
+                    // comparing it with passing for the same number of turns.
+                    bool replacesDraw=offeredDiscard!=null&&offeredDiscard.Seat==1;
+                    int ordinaryTurns=replacesDraw?Math.Max(0,turns-1):turns;
+                    line.Expected=strategy.WaitExpectation(after,true,ordinaryTurns)-100*exposure*(1+Math.Max(0,after.Open-2));
                 }
-                line.Value=line.Expected>pass?1:0;
+                else{
+                    var best=strategy.Rank(after,turns).FirstOrDefault(a=>!group.Forbids(a.Tile));
+                    if(best==null){line.Value=0;continue;}
+                    line.Expected=best.Adjusted;
+                    retained[Tiles.Base(best.Tile)]--;line.Distance=best.Distance;line.Outs=best.Outs;
+                }
+                int[] visible=after.Known;
+                int legal=strategy.OpenYakuDistance(after,retained,visible,true);
+                bool secured=strategy.EstablishedOpenYaku(after,retained);
+                bool livePair=Enumerable.Range(27,7).Any(i=>retained[i]==2&&after.HonorHan(i)>0&&visible[i]<4);
+                bool improves=legal<beforeYaku&&legal==line.Distance&&(!f.Closed||legal<=1||livePair);
+                bool ready=line.Distance==0&&legal==0;
+                line.UnclearYaku=!(secured||improves||ready);
+                line.Value=line.Expected>pass&&!line.UnclearYaku?1:0;
             }
         }
         if(callCache.Count>=12)callCache.Clear();callCache[key]=options;return options;
@@ -209,7 +237,7 @@ public class TablePilot {
         if(threat&&(advance.Distance>0||pon!=null)){
             reason="建议跳过杠。已有对手立直，"+(pon!=null?"加杠还有被抢杠的风险。":"这手杠后仍未听牌。");return false;
         }
-        double points=strategy.WaitExpectation(after,true);
+        double points=strategy.WaitExpectation(after,true,Strategy.ForecastTurns(f,Choices(f).Min(c=>c.Distance)));
         if(advance.Outs==0||points<discard.Adjusted){
             reason="建议跳过杠，保留当前进张和打点。";return false;
         }
@@ -258,7 +286,7 @@ public class TablePilot {
         if(pairs.Any(p=>!candidates.Any(l=>l.Matches(p[0].Id,p[1].Id)))){
             Hint="候选组合与已读手牌不一致，请手动选择。";return true;
         }
-        foreach(var line in candidates.OrderByDescending(l=>l.Expected).ThenByDescending(l=>l.Value).ThenBy(l=>l.Distance).ThenByDescending(l=>l.Outs)){
+        foreach(var line in candidates.OrderByDescending(l=>l.Value>0).ThenByDescending(l=>l.Expected).ThenByDescending(l=>l.Value).ThenBy(l=>l.Distance).ThenByDescending(l=>l.Outs)){
             var pair=pairs.FirstOrDefault(p=>line.Matches(p[0].Id,p[1].Id));
             if(pair==null)continue;
             string state=hand.Signature+"|"+string.Join("/",pairs.Select(p=>p[0].Id+","+p[1].Id))+"|"+pair[0].Id+","+pair[1].Id;
@@ -393,19 +421,23 @@ public class TablePilot {
                     return pass==null?null:Button(pass,f);
                 }
             }
-            Hit call=null;double value=-1;
+            Hit call=null;double value=double.NegativeInfinity;bool unclearYaku=false;
             if(f.Waiting&&!reached&&f.Open<4)foreach(var kind in new[]{Command.Pon,Command.Chi,Command.Kan}){
                 var hit=buttons.FirstOrDefault(h=>h.Kind==kind);if(hit==null)continue;
                 var options=Calls(f,kind,incoming);
+                if(options.Count>0&&options.All(l=>l.UnclearYaku))unclearYaku=true;
                 // The button does not identify the offered tile. Commit only
                 // when every plausible incoming value has a useful legal call.
-                if(options.Count>0&&options.GroupBy(l=>l.Called).All(g=>g.Any(l=>l.Value>0)))
-                    if(options.Max(l=>l.Expected)>value){value=options.Max(l=>l.Expected);call=hit;}
+                if(options.Count>0&&options.GroupBy(l=>l.Called).All(g=>g.Any(l=>l.Value>0))){
+                    double best=options.Where(l=>l.Value>0).Max(l=>l.Expected);
+                    if(best>value){value=best;call=hit;}
+                }
             }
             if(call!=null)return Button(call,f);
             if(f.PossiblePrompt&&!(canConfirmCall&&CanRuleOutOtherCalls(f,incoming))){
                 Hint="还有选项待确认，请手动选择。";return null;}
             if(pass==null){Hint="已读到鸣牌，建议跳过。请确认跳过按钮。";return null;}
+            if(unclearYaku)Hint="建议跳过，鸣牌后缺少明确的有役进张。";
             return Button(pass,f);
         }
         if(!f.Valid||f.Waiting||discardLocked)return null;

@@ -11,7 +11,7 @@ public sealed class RiverTile {
 }
 public sealed class RiverLedger {
     sealed class Slot {
-        public RiverTile Tile;public int Missing;public bool InMeld;
+        public RiverTile Tile;public int Missing,PendingRiichi;public bool InMeld;
     }
     sealed class Claim {public int Id,Seat,Frames;}
     readonly List<Claim> claims=new List<Claim>();
@@ -19,6 +19,8 @@ public sealed class RiverLedger {
     readonly List<RiverTile> retired=new List<RiverTile>();
     readonly Dictionary<int,RiverTile> discardsBySeat=new Dictionary<int,RiverTile>();
     readonly int[] stickFrames=new int[4];
+    readonly ulong[] passedAfterRiichi=new ulong[4];
+    readonly RiverTile[] riverEnds=new RiverTile[4];
     sealed class Glint { public int Id;public int[] Baseline;public bool Raised; }
     readonly Dictionary<Rectangle,Glint> glints=new Dictionary<Rectangle,Glint>();
     readonly HashSet<int> flashing=new HashSet<int>();
@@ -54,29 +56,67 @@ public sealed class RiverLedger {
     }
     int[] earlierCalls=new int[136],priorHand;
     readonly List<TileGroup> publicGroups=new List<TileGroup>();
-    public void Reset(){slots.Clear();retired.Clear();claims.Clear();publicGroups.Clear();discardsBySeat.Clear();Array.Clear(stickFrames,0,4);earlierCalls=new int[136];priorHand=null;indicators=new int[0];glints.Clear();flashing.Clear();}
+    public void Reset(){
+        slots.Clear();retired.Clear();claims.Clear();publicGroups.Clear();discardsBySeat.Clear();
+        Array.Clear(stickFrames,0,4);Array.Clear(passedAfterRiichi,0,4);Array.Clear(riverEnds,0,4);
+        earlierCalls=new int[136];priorHand=null;indicators=new int[0];glints.Clear();flashing.Clear();
+    }
     public static bool SamePlace(RiverTile a,RiverTile b){
         return a.Seat==b.Seat&&Math.Abs(a.Position.X-b.Position.X)<95&&Math.Abs(a.Position.Y-b.Position.Y)<115;
     }
+    // Compare places in one river, allowing for camera drift and perspective.
+    // The rows of the side players extend vertically on screen.
+    static bool LaterPlace(RiverTile tile,RiverTile old){
+        int dx=tile.Position.X-old.Position.X,dy=tile.Position.Y-old.Position.Y;
+        if(tile.Seat==0||tile.Seat==2){
+            int sign=tile.Seat==0?1:-1;
+            return Math.Abs(dy)>250?sign*dy>0:sign*dx>145;
+        }
+        int side=tile.Seat==1?1:-1;
+        return Math.Abs(dx)>225?side*dx<0:side*dy>160;
+    }
     public void Update(Frame f){
         if(!f.Valid)return;
+        if(f.Replay){Reset();return;}
         var hand=Tiles.Counts(f.Ids);
         // A fresh deal can arrive before the result panel was sampled.
         if(priorHand!=null&&f.Open==0&&f.Rivers.Count<=4&&
            priorHand.Zip(hand,(a,b)=>Math.Max(0,b-a)).Sum()>=5)Reset();
         bool following=priorHand!=null;priorHand=hand;
         if(f.Indicators.Length>=indicators.Length)indicators=f.Indicators;
-        for(int seat=0;seat<4;seat++)if(stickFrames[seat]<2)stickFrames[seat]=f.Riichi[seat]?stickFrames[seat]+1:0;
+        int declaredBeforeFrame=0;
+        for(int seat=0;seat<4;seat++){
+            if(stickFrames[seat]>=2)declaredBeforeFrame|=1<<seat;
+            else stickFrames[seat]=f.Riichi[seat]?stickFrames[seat]+1:0;
+        }
         foreach(var slot in slots)slot.Missing=Math.Min(99,slot.Missing+1);
         foreach(var tile in f.Rivers){
-            discardsBySeat[tile.Seat*34+tile.Id]=tile;
+            discardsBySeat[tile.Seat*34+Tiles.Base(tile.Id)]=tile;
             var slot=slots.FirstOrDefault(s=>SamePlace(s.Tile,tile));
-            if(slot==null){slots.Add(new Slot{Tile=tile});continue;}
+            if(slot==null){
+                var end=riverEnds[tile.Seat];
+                bool appended=declaredBeforeFrame!=0&&(end==null||LaterPlace(tile,end));
+                slots.Add(new Slot{Tile=tile,PendingRiichi=appended?declaredBeforeFrame:0});
+                continue;
+            }
+            // Require a second consecutive reading of this physical discard.
+            // A reclassified face or a newly readable hole in an older row
+            // cannot establish when that tile was discarded.
+            if(slot.PendingRiichi!=0&&slot.Missing==1&&slot.Tile.Id==tile.Id&&!slot.InMeld)
+                for(int seat=1;seat<4;seat++)if((slot.PendingRiichi&(1<<seat))!=0)
+                    passedAfterRiichi[seat]|=1UL<<Tiles.Base(tile.Id);
+            slot.PendingRiichi=0;
             if(slot.Tile.Id!=tile.Id||slot.InMeld){
                 if(slot.Missing>=3&&!slot.InMeld&&slot.Tile.Id!=tile.Id)retired.Add(slot.Tile);
                 slot.InMeld=false;
             }
             slot.Tile=tile;slot.Missing=0;
+        }
+        // A face that is present but unreadable still occupies a place in
+        // the river. Reading its ID later must not give it a new timestamp.
+        foreach(var tile in f.Rivers.Concat(f.UnreadRiverPlaces)){
+            var end=riverEnds[tile.Seat];
+            if(end==null||LaterPlace(tile,end)||SamePlace(tile,end))riverEnds[tile.Seat]=tile;
         }
         ProjectGroups(f);publicGroups.Clear();publicGroups.AddRange(f.OpponentGroups);
         var calls=new int[136];
@@ -92,6 +132,8 @@ public sealed class RiverLedger {
         earlierCalls=calls;Project(f);
     }
     public void Project(Frame f){
+        if(f.Replay)return;
+        f.PassedAfterRiichi=(ulong[])passedAfterRiichi.Clone();
         ProjectGroups(f);
         if(f.Indicators.Length<indicators.Length){f.Indicators=indicators;f.FullPanel=false;}
         f.FlashDora=flashing.OrderBy(x=>x).ToArray();
@@ -229,7 +271,7 @@ public partial class Vision {
             return first;
         }
     }
-    List<RiverTile> ReadRivers(Bitmap b,Pixels p,bool[] declarations){
+    List<RiverTile> ReadRivers(Bitmap b,Pixels p,bool[] declarations,List<RiverTile> unread=null){
         var result=new List<RiverTile>();var view=ButtonReader.Viewport(b.Size);int w=view.Width;
         var areas=new[]{Area(view,.36,.49,.34,.28),Area(view,.18,.25,.23,.27),
             Area(view,.36,.065,.26,.22),Area(view,.585,.25,.23,.27)};
@@ -252,7 +294,11 @@ public partial class Vision {
                 // the customized deposit stick has a thin, coloured body.
                 if(sideways&&surface.Shade==1&&(tile.Accepted||tile.Error<.28)&&
                    (side?ratio<1.34:ratio>1.55))declarations[seat]=true;
-                if(!tile.Accepted)continue;
+                var place=new Point((box.Left+box.Width/2-view.Left)*10000/w,(box.Top+box.Height/2-view.Top)*10000/view.Height);
+                if(!tile.Accepted){
+                    if(unread!=null)unread.Add(new RiverTile{Seat=seat,Id=-1,Position=place});
+                    continue;
+                }
                 int glow=0;
                 for(int dy=0;dy<=w/55;dy+=Math.Max(1,w/1000)){
                     int line=0;
@@ -262,8 +308,7 @@ public partial class Vision {
                     }
                     glow=Math.Max(glow,line);
                 }
-                result.Add(new RiverTile{Seat=seat,Id=Tiles.Base(tile.Id),Highlighted=glow>=5,Position=new Point(
-                    (box.Left+box.Width/2-view.Left)*10000/w,(box.Top+box.Height/2-view.Top)*10000/view.Height)});
+                result.Add(new RiverTile{Seat=seat,Id=Tiles.Base(tile.Id),Highlighted=glow>=5,Position=place});
             }
         }
         return result;
@@ -298,19 +343,55 @@ public partial class Vision {
         bool vertical=seat%2==1;
         int span=(int)(view.Width*.047),width=(int)(view.Width*.024);
         int x0=view.X+(int)(cx[seat]*view.Width),y0=view.Y+(int)(cy[seat]*view.Height);
-        int warm=0,pale=0,rows=0;
+          int warm=0,pale=0,rows=0,pinkRows=0,pinkHead=0,pinkTail=0;
         for(int i=-span*2/3;i<=span/2;i+=Math.Max(1,span/28)){
-            int red=0,gold=0;
+              int red=0,gold=0,pink=0;
             for(int j=-width/2;j<=width/2;j++){
                 int x=x0+(vertical?j:i),y=y0+(vertical?i:j),k=y*p.Stride+3*x;
                 int r=p.Data[k+2],g=p.Data[k+1],b=p.Data[k];
-                if(r>180&&r-g>61&&g>b+12)red++;
+                  if(r>180&&r-g>30&&r-b>15&&Math.Abs(g-b)<40)pink++;
+                  if(r>180&&r-g>61&&g>b+12)red++;
                 else if(r>194&&g>=151&&r-g>=13&&r-g<=74&&g>b+33)gold++;
             }
-            if(red+gold<1||red+gold>width*.45)continue;
+              if(pink>=width*.10&&pink<=width*.72){
+                  pinkRows++;if(i< -span/4)pinkHead++;if(i>0)pinkTail++;
+              }
+              if(red+gold<1||red+gold>width*.45)continue;
             rows++;if(red>=2)warm++;if(gold>=2)pale++;
         }
-        return rows>=13&&warm>=4&&pale>=4;
+          return rows>=13&&warm>=4&&pale>=4||pinkRows>=14&&pinkHead>=3&&pinkTail>=3;
+    }
+    // Normalized cyan strokes of the first character of the round label.
+    static readonly int[][] windGlyphs={
+        new[]{96,2032,2044,2024,1662,2022,2028,1020,344,620,1654,3169},
+        new[]{2016,4095,63,1016,1788,3791,3835,3643,4083,3647,3699,3619}
+    };
+    static bool Cyan(Pixels p,int x,int y){
+        int k=y*p.Stride+x*3,r=p.Data[k+2],g=p.Data[k+1],b=p.Data[k];
+        return g>110&&g-r>48&&b-r>48;
+    }
+    static int ReadRoundWind(Rectangle view,Pixels p){
+        var area=Area(view,.461,.345,.068,.057);
+        bool foundLine=false;
+        for(int y=area.Top;y<area.Bottom;y++){
+            int ink=0;for(int x=area.Left;x<area.Right;x++)if(Cyan(p,x,y))ink++;
+            if(ink>0)foundLine=true;
+            else if(foundLine){area.Height=y-area.Top;break;}
+        }
+        int left=-1,right=-1,top=area.Bottom,bottom=area.Top;
+        for(int x=area.Left;x<area.Right;x++){
+            bool ink=false;
+            for(int y=area.Top;y<area.Bottom;y++)if(Cyan(p,x,y)){ink=true;top=Math.Min(top,y);bottom=Math.Max(bottom,y);}
+            if(!ink&&left>=0)break;
+            if(ink){if(left<0)left=x;right=x;}
+        }
+        if(left<0||right-left<view.Width*.008||right-left>view.Width*.022||bottom-top<view.Width*.007)return -1;
+        var error=new int[2];
+        for(int y=0;y<12;y++)for(int x=0;x<12;x++){
+            bool ink=Cyan(p,left+(2*x+1)*(right-left+1)/24,top+(2*y+1)*(bottom-top+1)/24);
+            for(int i=0;i<2;i++)if(ink!=((windGlyphs[i][y]&(1<<x))!=0))error[i]++;
+        }
+        return error.Min()<=32&&Math.Abs(error[0]-error[1])>=12?27+Array.IndexOf(error,error.Min()):-1;
     }
     static int ReadSeatWind(Rectangle view,Pixels p){
         double[] cx={.428,.431,.569,.573},cy={.488,.318,.318,.488};
@@ -385,6 +466,24 @@ public partial class Vision {
         return Math.Abs(Along(a,horizontal)-Along(b,horizontal))<Span(a,horizontal)*.45&&
             delta>Span(a,!horizontal)*.55&&delta<Span(a,!horizontal)*1.40;
     }
+    static List<Surface> ConnectedRows(List<Surface> sorted,bool horizontal){
+        var remaining=new HashSet<Surface>(sorted);
+        var rows=new List<Surface>();
+        foreach(var start in sorted){
+            if(!remaining.Remove(start))continue;
+            var group=new List<Surface>{start};
+            for(int i=0;i<group.Count;i++){
+                var tile=group[i];
+                foreach(var other in sorted){
+                    if(!remaining.Contains(other))continue;
+                    if(!Touching(tile,other,horizontal)&&!Touching(other,tile,horizontal)&&!Stacked(tile,other,horizontal))continue;
+                    remaining.Remove(other);group.Add(other);
+                }
+            }
+            if(group.Count>=3)rows.AddRange(group.OrderBy(s=>Along(s,horizontal)));
+        }
+        return rows;
+    }
     List<TileGroup> ReadOpponents(Bitmap b,Pixels p){
         var view=ButtonReader.Viewport(b.Size);int w=view.Width;
         var zones=new[]{Rectangle.Empty,Area(view,.012,.10,.275,.825),Area(view,.16,.00,.64,.127),Area(view,.70,.00,.285,.84)};
@@ -400,7 +499,7 @@ public partial class Vision {
             }).OrderBy(s=>Along(s,horizontal)).ToList();
             // Portrait details can share a scanline with a meld. An isolated
             // surface cannot belong to any of the adjacent or stacked sets.
-            faces=faces.Where(s=>faces.Any(o=>o!=s&&(Touching(s,o,horizontal)||Touching(o,s,horizontal)||Stacked(s,o,horizontal)))).ToList();
+            faces=ConnectedRows(faces,horizontal);
             for(int i=0,groups=0;i<faces.Count&&groups<4;i++){
                 foreach(int n in new[]{4,3}){
                     if(i+n>faces.Count)continue;
@@ -445,8 +544,38 @@ public partial class Vision {
             .OrderByDescending(s=>s.Box.Right).ToList();
         if(baseline.Count<needed*3||baseline.Count>needed*4)return;
         var groups=new List<TileGroup>();
-        if(!ParseGroups(p,baseline,faces,0,needed,w,groups))return;
+        if(!ParseGroups(p,baseline,faces,0,needed,w,groups)){
+            if(!f.Replay||needed!=1||baseline.Count!=3)return;
+            var edge=ReplayEdgeGroup(p,view,baseline,faces,w);
+            if(edge==null)return;
+            groups.Add(edge);
+        }
         f.Groups=groups;f.Meld=groups.SelectMany(g=>g.Ids).ToArray();
+    }
+    TileGroup ReplayEdgeGroup(Pixels p,Rectangle view,List<Surface> row,List<Surface> faces,int w){
+        // The navigator covers the right edge. Infer a hidden face only
+        // when the two visible faces give a unique legal chi or pon.
+        var right=row[0];var middle=row[1];var left=row[2];
+        if(row.Any(s=>s.Back)||right.Box.Left<view.Left+.88*view.Width||
+           middle.Box.Width>1.24*middle.Box.Height||
+           row.Max(s=>s.Box.Bottom)-row.Min(s=>s.Box.Bottom)>w*.12||
+           Math.Abs(middle.Box.Left-left.Box.Right)>w*.20||Math.Abs(right.Box.Left-middle.Box.Right)>w*.20)return null;
+        var upright=SurfaceTile(p,middle,RotateFlipType.RotateNoneFlipNone,true);
+        if(right.Box.Width>=1.40*right.Box.Height&&left.Box.Width<=1.24*left.Box.Height){
+            if(faces.Any(s=>s!=right&&Math.Abs(s.Box.Left-right.Box.Left)<w*.4&&Math.Abs(s.Box.Bottom-right.Box.Top)<w*.30))return null;
+            var first=SurfaceTile(p,left,RotateFlipType.RotateNoneFlipNone,true);
+            if(!first.Accepted||first.Id!=upright.Id||upright.Error>.24||upright.Margin<.02||
+               first.Id>=34||first.Id<27&&first.Id%9==4)return null;
+            return new TileGroup{Ids=new[]{first.Id,first.Id,first.Id},Called=first.Id,Left=left.Box.Left};
+        }
+        if(left.Box.Width<1.40*left.Box.Height||right.Box.Width>1.24*right.Box.Height||upright.Error>.235||upright.Margin<.065)return null;
+        var called=SurfaceTile(p,left,RotateFlipType.Rotate90FlipNone,true);
+        if(!called.Accepted||called.Id==upright.Id)return null;
+        var completions=Enumerable.Range(0,27).Where(id=>LegalGroup(new List<int>{called.Id,upright.Id,id})).ToList();
+        if(completions.Count!=1||completions[0]%9==4)return null;
+        var last=SurfaceTile(p,right,RotateFlipType.RotateNoneFlipNone,true);
+        if(last.Accepted&&last.Id!=completions[0])return null;
+        return new TileGroup{Ids=new[]{called.Id,upright.Id,completions[0]},Called=called.Id,Left=left.Box.Left};
     }
     bool ParseGroups(Pixels p,List<Surface> baseline,List<Surface> all,int at,int remaining,int w,List<TileGroup> groups){
         if(remaining==0)return at==baseline.Count;
