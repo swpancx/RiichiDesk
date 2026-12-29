@@ -1,9 +1,9 @@
 {
-  "tag": "v2.3",
+  "tag": "v2.4",
   "sl": true,
   "models": false,
   "temporal": false,
-  "sha256": "cf9030a9bb7e4492a7bd63151a274494c0834f2897461cb157b4d98b90729341",
+  "sha256": "3b4340671ef492d5d11188136b8a8055b19c300c6cfc796a14f91c75c9db7a75",
   "sources": [
     "src/Release.cs",
     "src/Desktop.cs",
@@ -20,6 +20,7 @@
     "src/client/Diagnostics.cs",
     "src/client/HandAnalysis.cs",
     "src/client/ModelView.cs",
+    "src/client/OfferVision.cs",
     "src/client/Pilot.cs",
     "src/client/Recovery.cs",
     "src/client/Response.cs",

@@ -155,16 +155,18 @@ public sealed class RiverLedger {
         }
         f.FlashDora=flashing.OrderBy(x=>x).ToArray();
         for(int seat=0;seat<4;seat++)if(stickFrames[seat]>=2)f.Riichi[seat]=true;
-        var absent=slots.Where(s=>!s.InMeld&&!f.Rivers.Any(t=>SamePlace(t,s.Tile))).Select(s=>s.Tile.Id).ToArray();
+        var absent=slots.Where(s=>!s.InMeld&&!f.Rivers.Any(t=>SamePlace(t,s.Tile))).Select(s=>s.Tile).ToArray();
         // Reject the ambiguous history for this face, never a current observation.
         // Project also runs against a fresh screenshot before a click, without Update.
         f.PastRiver=Array.Empty<int>();
+        f.PastPlaces=Array.Empty<RiverTile>();
         if(absent.Length!=0){
             var visible=f.Known;
-            var cached=Tiles.Counts(absent);
+            var cached=Tiles.Counts(absent.Select(t=>t.Id));
             for(int i=0;i<cached.Length;i++)if(cached[i]>0&&visible[i]+cached[i]>4)
                 f.RecordRecovery("忽略旧河"+i+"x"+cached[i]+"("+f.Sources(i)+")");
-            f.PastRiver=absent.Where(id=>visible[Tiles.Base(id)]+cached[Tiles.Base(id)]<=4).ToArray();
+            f.PastPlaces=absent.Where(t=>visible[Tiles.Base(t.Id)]+cached[Tiles.Base(t.Id)]<=4).ToArray();
+            f.PastRiver=f.PastPlaces.Select(t=>t.Id).ToArray();
         }
         f.EarlierDiscards=discardsBySeat.Values.ToList();
     }
@@ -228,7 +230,7 @@ public partial class Vision {
     }
     // Each connected light face supplies its own scanline extents. Normalize
     // these before matching so oblique edges do not become ink on a white tile.
-    static List<Surface> Surfaces(Pixels p,Rectangle region,int minW,int maxW,int minH,int maxH,bool backs=false,bool tinted=false){
+    static List<Surface> Surfaces(Pixels p,Rectangle region,int minW,int maxW,int minH,int maxH,bool backs=false,bool tinted=false,bool muted=false){
         int w=region.Width,h=region.Height;
         var mask=new byte[w*h];var queue=new int[mask.Length];
         var result=new List<Surface>();
@@ -236,7 +238,8 @@ public partial class Vision {
             int k=(region.Y+y)*p.Stride+3*(region.X+x);
             int blue=p.Data[k],g=p.Data[k+1],r=p.Data[k+2];
             int low=Math.Min(r,Math.Min(g,blue)),high=Math.Max(r,Math.Max(g,blue));
-            if(low>=202&&high-low<29)mask[y*w+x]=1;
+            if(muted&&low>=158&&high-low<29)mask[y*w+x]=3;
+            else if(low>=202&&high-low<29)mask[y*w+x]=1;
             else if(backs&&p.Back(region.X+x,region.Y+y))mask[y*w+x]=2;
             else if(tinted&&low>=168&&high<=187&&high-low<=7)mask[y*w+x]=3;
             else if(tinted&&r>=207&&r<=236&&g>=158&&g<=188&&r-g>=32&&Math.Abs(g-blue)<=7)mask[y*w+x]=4;
@@ -338,10 +341,13 @@ public partial class Vision {
         }
         return false;
     }
+    static Rectangle[] RiverAreas(Rectangle view){
+        return new[]{Area(view,.36,.49,.34,.28),Area(view,.18,.25,.23,.27),
+            Area(view,.36,.065,.26,.22),Area(view,.585,.25,.23,.27)};
+    }
     List<RiverTile> ReadRivers(Bitmap b,Pixels p,bool[] declarations,List<RiverTile> unread=null){
         var result=new List<RiverTile>();var view=ButtonReader.Viewport(b.Size);int w=view.Width;
-        var areas=new[]{Area(view,.36,.49,.34,.28),Area(view,.18,.25,.23,.27),
-            Area(view,.36,.065,.26,.22),Area(view,.585,.25,.23,.27)};
+        var areas=RiverAreas(view);
         var orientations=new[]{RotateFlipType.RotateNoneFlipNone,RotateFlipType.Rotate270FlipNone,
             RotateFlipType.Rotate180FlipNone,RotateFlipType.Rotate90FlipNone};
         for(int seat=0;seat<4;seat++){
@@ -390,20 +396,11 @@ public partial class Vision {
                    ThreeCircles(p,surface,rot))tile=new HandTile{Id=11,Error=.15,Margin=.08};
                 if(side&&!sideways&&!tile.Accepted&&tile.Id==2&&tile.Error<.12&&
                    tile.Margin>=.01&&ThreeBars(p,surface,rot))tile=new HandTile{Id=2,Error=tile.Error,Margin=.04};
+                bool highlighted=OfferGlow(p,box,w);
                 if(!tile.Accepted){
-                    if(unread!=null)unread.Add(new RiverTile{Seat=seat,Id=-1,Position=place});
+                    if(unread!=null)unread.Add(new RiverTile{Seat=seat,Id=-1,Position=place,Highlighted=highlighted});
                     continue;
                 }
-                int glow=0;
-                for(int dy=0;dy<=w/55;dy+=Math.Max(1,w/1000)){
-                    int line=0;
-                    for(int dx=1;dx<=7;dx++){
-                        int x=box.Left+dx*box.Width/8,y=box.Bottom+dy,k=y*p.Stride+x*3;
-                        if(p.Data[k+1]>145&&p.Data[k+1]-p.Data[k]>80&&p.Data[k+1]-p.Data[k+2]>18)line++;
-                    }
-                    glow=Math.Max(glow,line);
-                }
-                bool highlighted=glow>=5||OutlinedOffer(p,box);
                 if(highlighted&&side&&tile.Id<9){
                     using(var flat=FlatFace(p,surface,rot))using(var normalized=new Bitmap(flat,48,64)){
                         var offer=Match(normalized,new Rectangle(Point.Empty,normalized.Size),true,true,H,false,true,false,true);
@@ -416,6 +413,17 @@ public partial class Vision {
             }
         }
         return result;
+    }
+    static bool OfferGlow(Pixels p,Rectangle box,int w){
+        for(int dy=0;dy<=w/55;dy+=Math.Max(1,w/1000)){
+            int line=0;
+            for(int dx=1;dx<=7;dx++){
+                int x=box.Left+dx*box.Width/8,y=box.Bottom+dy,k=y*p.Stride+x*3;
+                if(p.Data[k+1]>145&&p.Data[k+1]-p.Data[k]>80&&p.Data[k+1]-p.Data[k+2]>18)line++;
+            }
+            if(line>=5)return true;
+        }
+        return OutlinedOffer(p,box);
     }
     static bool OutlinedOffer(Pixels p,Rectangle box){
         int both=0,left=0,span=Math.Max(2,box.Width/9);

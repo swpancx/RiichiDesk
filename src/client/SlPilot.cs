@@ -37,7 +37,10 @@ public partial class TablePilot {
     internal Move Suggest(Frame f,Window window,int index=-1){
         if(won||declared||discardLocked&&!f.Waiting||f.Replay)return null;
         prediction=window==Window.Response?ReadResponse(f):Decide.Run(policy,strategy,f,window,index);
-        if(prediction.head=="skip")return Hold(prediction.reason);
+        if(prediction.head=="skip"){
+            Hint=Explain(prediction.reason)+"，请手动确认。";
+            return null;
+        }
         int best=prediction.rank[0];
         if(prediction.head=="A"){
             var command=best==0?Command.Pass:best==4?Command.Pon:best==5?Command.Kan:
@@ -47,7 +50,7 @@ public partial class TablePilot {
             var move=Button(matches[0],f);
             move.ResponseKey=prediction.offerKey;
             move.NeedsConfirmation=window==Window.Response&&
-                (!f.Rivers.Any(t=>t.Seat!=0&&t.Highlighted)||f.Buttons.Any(h=>h.ContrastRecovered));
+                (f.OfferReread||!f.Rivers.Any(t=>t.Seat!=0&&t.Highlighted)||f.Buttons.Any(h=>h.ContrastRecovered));
             if(command==Command.Chi||command==Command.Pon){
                 var selected=prediction.candidates.Single(c=>c[0]==best);
                 move.CalledId=selected[1];
