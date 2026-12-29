@@ -117,7 +117,7 @@ public partial class Vision {
                    Math.Max(a.Scores[rankId],b.Scores[rankId])<.16&&
                    (a.Id==rankId||b.Id==rankId||rankId==2&&ThreeBars(pixels,slot.Shape,slot.Rotation))){
                     return new RiverTile{Seat=slot.Seat,Id=rankId,Position=slot.Position,Shape=slot.Shape,Highlighted=slot.Highlighted,
-                        Rotation=slot.Rotation,RiichiOffer=slot.RiichiOffer,Margin=Math.Min(top.Margin,zoom.Margin),
+                        Rotation=slot.Rotation,RiichiOffer=slot.RiichiOffer,Sideways=slot.Sideways,Margin=Math.Min(top.Margin,zoom.Margin),
                         Error=Math.Max(top.Error,zoom.Error)};
                 }
                 if(verifyRank||top.Accepted&&top.Id!=a.Id||zoom.Accepted&&zoom.Id!=a.Id)return null;
@@ -133,7 +133,7 @@ public partial class Vision {
                 if(!rank.Accepted||rank.Id!=a.Id||rank.Margin<.055)return null;
             }else if(!a.Accepted||!b.Accepted)return null;
             return new RiverTile{Seat=slot.Seat,Id=other,Position=slot.Position,Shape=slot.Shape,
-                Rotation=slot.Rotation,RiichiOffer=slot.RiichiOffer,Margin=Math.Min(a.Margin,b.Margin),
+                Rotation=slot.Rotation,RiichiOffer=slot.RiichiOffer,Sideways=slot.Sideways,Highlighted=slot.Highlighted,Margin=Math.Min(a.Margin,b.Margin),
                 Error=Math.Max(a.Error,b.Error)};
         }
     }

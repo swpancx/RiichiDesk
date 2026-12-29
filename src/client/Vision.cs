@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -58,7 +58,20 @@ public partial class Frame {
     public bool LateDama {get{return EstimatedWall>=0&&EstimatedWall<=8;}}
     public bool MayDeclare {get{int left=EstimatedWall;return (Table.Scores==null||Table.Scores[0]>=1000)&&
         (left<0||left>=4||Buttons.Any(h=>h.Kind==Command.Riichi));}}
-    public string AnalysisKey {get{return Signature+"|"+Table.Key+"|"+KokushiRoute+"|"+SeatWind+"|"+RoundWind+"|"+Closed+"|"+EstimatedWall+"|"+MayDeclare+"|"+string.Join(",",Indicators)+"|"+FullPanel+"|"+string.Join(",",FlashDora)+"|"+string.Join(",",RiverIds.OrderBy(x=>x))+"|"+string.Join("/",OpponentGroups.Select(g=>g.Seat+"."+g.Called+"."+string.Join(",",g.Ids)))+"|"+string.Join(",",Riichi)+"|"+string.Join(",",PassedAfterRiichi)+"|"+string.Join(",",Rivers.Concat(EarlierDiscards).Select(t=>t.Seat*34+Tiles.Base(t.Id)).Distinct().OrderBy(i=>i));}}
+    public string AnalysisKey {get{return Signature+"|"+RiverSequenceKey+"|"+Table.Key+"|"+KokushiRoute+"|"+SeatWind+"|"+RoundWind+"|"+Closed+"|"+EstimatedWall+"|"+MayDeclare+"|"+string.Join(",",Indicators)+"|"+FullPanel+"|"+string.Join(",",FlashDora)+"|"+string.Join(",",RiverIds.OrderBy(x=>x))+"|"+string.Join("/",OpponentGroups.Select(g=>g.Seat+"."+g.Called+"."+string.Join(",",g.Ids)))+"|"+string.Join(",",Riichi)+"|"+string.Join(",",PassedAfterRiichi)+"|"+string.Join(",",Rivers.Concat(EarlierDiscards).Select(t=>t.Seat*34+Tiles.Base(t.Id)).Distinct().OrderBy(i=>i));}}
+    // Keep cached scores in sync with inputs even for unchanged hand and river counts.
+    string RiverSequenceKey {
+        get {
+            // Mixed coordinates are invalid for inference but must never crash
+            // the display or diagnostic writer before Decide can reject them.
+            if(Rivers.Any(r=>r.Position.IsEmpty) && Rivers.GroupBy(r=>r.Seat)
+                    .Any(group=>group.Any(r=>r.Position.IsEmpty)&&group.Any(r=>!r.Position.IsEmpty)))
+                return "invalid-river";
+            return string.Join("/",Enumerable.Range(0,4).Select(s=>string.Join(",",
+                SL.V2.FeatureEncoder.OrderedRiver(Rivers,s)
+                    .Select(t=>t.Id+(t.Sideways?64:0)+(t.Highlighted?128:0)))));
+        }
+    }
     public int[] Known {get{return Tiles.Counts(Ids.Concat(Meld).Concat(RiverIds).Concat(ExposedIds).Concat(Indicators));}}
     public int Open {get{return Groups.Count>0?Groups.Count:Meld.Length/3;}}
     public bool Waiting {get{return Row.Count==13-3*Open;}}
@@ -666,3 +679,4 @@ public partial class Vision {
     }
 }
 }
+

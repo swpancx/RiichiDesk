@@ -62,9 +62,12 @@ public static class Decide {
                 h.Kind==Command.Chi && !(m.A[1]||m.A[2]||m.A[3]) ||
                 h.Kind==Command.Pon && !m.A[4] || h.Kind==Command.Kan && !m.A[5]))
                 return Prediction.Skip("ui");
-            var features=FeatureEncoder.Encode(f,decision);
+            var temporal=model as ITemporalPolicy;
+            bool ordered=temporal!=null && temporal.UsesRiverOrder;
+            var sequence=ordered ? V2.FeatureEncoder.Encode(f,decision) : null;
+            var features=ordered ? null : FeatureEncoder.Encode(f,decision);
             var sw=Stopwatch.StartNew();
-            var logits=model.Run(features)[m.Head=="A"?1:0];
+            var logits=(ordered ? temporal.Run(sequence) : model.Run(features))[m.Head=="A"?1:0];
             sw.Stop();
             var mask=m.Head=="A"?m.A:m.Head=="R"?m.R:m.D;
             var rank=LegalMask.TopK(logits,mask,mask.Length);

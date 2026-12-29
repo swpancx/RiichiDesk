@@ -25,9 +25,20 @@ public partial class Frame {
         var copy=(Frame)MemberwiseClone();
         copy.Rivers=Rivers.ToList();
         var visible=copy.Rivers.FirstOrDefault(r=>r==t);
-        var offered=new RiverTile{Id=t.Id,Seat=t.Seat,Position=t.Position,Highlighted=true,RiichiOffer=t.RiichiOffer};
+        var offered=new RiverTile{Id=t.Id,Seat=t.Seat,Position=t.Position,Highlighted=true,
+                                  Sideways=t.Sideways,RiichiOffer=t.RiichiOffer};
         if(visible!=null)copy.Rivers[copy.Rivers.IndexOf(visible)]=offered;
-        else copy.Rivers.Add(offered);
+        else {
+            // A hypothetical last discard can have no coordinates. Convert only
+            // its seat to chronological order on this detached decision frame.
+            if(t.Position.IsEmpty && Rivers.Any(r=>r.Seat==t.Seat&&!r.Position.IsEmpty)){
+                var prior=SL.V2.FeatureEncoder.OrderedRiver(Rivers,t.Seat);
+                copy.Rivers.RemoveAll(r=>r.Seat==t.Seat);
+                copy.Rivers.AddRange(prior.Select(r=>new RiverTile{Seat=r.Seat,Id=r.Id,
+                    Highlighted=r.Highlighted,Sideways=r.Sideways,RiichiOffer=r.RiichiOffer}));
+            }
+            copy.Rivers.Add(offered);
+        }
         return copy;
     }
 }

@@ -8,6 +8,7 @@ public sealed class RiverTile {
     public int Seat,Id; // self, left, opposite, right
     public bool Highlighted;
     public bool RiichiOffer;
+    public bool Sideways;
     public Point Position; // hundredths of one percent of the viewport
     internal Vision.Surface Shape;
     internal RotateFlipType Rotation;
@@ -406,7 +407,7 @@ public partial class Vision {
                    tile.Margin>=.01&&ThreeBars(p,surface,rot))tile=new HandTile{Id=2,Error=tile.Error,Margin=.04};
                 bool highlighted=OfferGlow(p,box,w);
                 if(!tile.Accepted){
-                    if(unread!=null)unread.Add(new RiverTile{Seat=seat,Id=-1,Position=place,Highlighted=highlighted});
+                    if(unread!=null)unread.Add(new RiverTile{Seat=seat,Id=-1,Position=place,Highlighted=highlighted,Sideways=sideways});
                     continue;
                 }
                 if(highlighted&&side&&tile.Id<9){
@@ -417,7 +418,7 @@ public partial class Vision {
                 }
                 bool declaring=highlighted&&surface.Shade==1&&sideways&&tile.Accepted&&
                     (side?ratio<1.30:ratio>1.60)&&OutlinedOffer(p,box);
-                result.Add(new RiverTile{Seat=seat,Id=Tiles.Base(tile.Id),Highlighted=highlighted,RiichiOffer=declaring,
+                result.Add(new RiverTile{Seat=seat,Id=Tiles.Base(tile.Id),Highlighted=highlighted,RiichiOffer=declaring,Sideways=sideways,
                     Position=place,Shape=surface,Rotation=readRotation,Error=tile.Error,Margin=tile.Margin});
             }
         }

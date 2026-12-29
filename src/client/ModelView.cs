@@ -12,20 +12,23 @@ public partial class Desk {
     readonly ComboBox modelChoice=new ComboBox{Name="SLModel",DropDownStyle=ComboBoxStyle.DropDownList};
     readonly System.Collections.Generic.List<string> modelPaths=new System.Collections.Generic.List<string>();
     int loaded=-1;
+    string ModelName {get{return loaded==0?"SL-v2":loaded<0?"SL":"SL-v1";}}
     void SetupSL(){
         LabelAt(engineState,"",29,65,506,32,10,true);
         modelChoice.SetBounds(540,67,211,28);Controls.Add(modelChoice);
         var root=AppDomain.CurrentDomain.BaseDirectory;
         var models=Path.Combine(root,"models");
-        int initial=0;
-        modelChoice.Items.Add("SL · 5 万场 对照");
+        // Keep the default slot even when the file is missing. Never silently
+        // enable automatic play with a different policy after a failed load.
+        modelChoice.Items.Add("SL-v2 · 18 万场 第 4 轮");
+        modelPaths.Add(Path.Combine(models,"SL-v2-E4.onnx"));
+        modelChoice.Items.Add("SL-v1 · 5 万场 对照");
         modelPaths.Add(Path.Combine(root,"sl_model.onnx"));
         for(int rank=1;rank<=3;rank++)for(int epoch=1;epoch<=4;epoch++){
             string file=Path.Combine(models,"Top"+rank+"-E"+epoch+".onnx");
             if(!File.Exists(file))continue;
-            modelChoice.Items.Add("第 "+rank+" 名 · 18 万场 第 "+epoch+" 轮");
+            modelChoice.Items.Add("SL-v1 · 18 万场 第 "+epoch+" 轮");
             modelPaths.Add(file);
-            if(rank==1&&File.Exists(Path.Combine(models,"use-top1")))initial=modelPaths.Count-1;
         }
         modelChoice.SelectedIndexChanged+=delegate{
             int next=modelChoice.SelectedIndex;
@@ -33,12 +36,12 @@ public partial class Desk {
             if(running){modelChoice.SelectedIndex=loaded;return;}
             LoadSL(next);
         };
-        modelChoice.SelectedIndex=initial;
+        modelChoice.SelectedIndex=0;
     }
     void LoadSL(int index){
         IPolicy next;
         try{
-            next=OpenSL(modelPaths[index]);
+            next=OpenSL(modelPaths[index],index==0);
         }catch(Exception ex){
             modelChoice.SelectedIndex=loaded;
             engineState.ForeColor=Color.Firebrick;
@@ -47,7 +50,7 @@ public partial class Desk {
         }
         var old=pilot.policy;pilot.Reset();pilot.ChangePolicy(next);loaded=index;
         if(old!=null)old.Dispose();
-        shownSL=lastKey="";engineState.ForeColor=Green;engineState.Text="SL 模型已加载";
+        shownSL=lastKey="";engineState.ForeColor=Green;engineState.Text=ModelName+" 模型已加载";
         if(current.Valid){
             ShowFrame(current,"模型已切换",null);
             if(current.Waiting&&current.Buttons.Any(h=>h.Kind==Command.Chi||h.Kind==Command.Pon||h.Kind==Command.Kan)){
@@ -59,8 +62,8 @@ public partial class Desk {
         }
     }
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static IPolicy OpenSL(string path){
-        return new OnnxPolicy(path);
+    static IPolicy OpenSL(string path,bool temporal){
+        return new OnnxPolicy(path,temporal);
     }
     void CloseSL(){
         var model=pilot.policy;pilot.ChangePolicy(null);
@@ -80,7 +83,7 @@ public partial class Desk {
         var result=owner.prediction;
         if(result==null||result.head=="skip"){
             string reason=result!=null?TablePilot.Explain(result.reason):owner.Hint;
-            engineState.Text="SL 模型已加载 · "+(string.IsNullOrEmpty(reason)?
+            engineState.Text=ModelName+" 已加载 · "+(string.IsNullOrEmpty(reason)?
                 (move!=null?Hit.Name(move.Kind):"等待可决策画面"):reason);
             if(shownSL!=""){
                 choices.Clear();table.Items.Clear();shownSL="";lastKey="";
@@ -95,7 +98,7 @@ public partial class Desk {
         bool action=result.head=="A";
         string title=action?(f.Waiting?"鸣牌响应":"自摸选择"):result.head=="R"?"立直宣言":"弃牌";
         string lead=action?new[]{"过","吃（来牌最小）","吃（来牌居中）","吃（来牌最大）","碰","杠","立直"}[result.rank[0]]:Tiles.Name(result.rank[0]);
-        engineState.Text="SL 模型 · "+title+" · "+result.ms.ToString("F2")+" ms · "+lead+" "+
+        engineState.Text=ModelName+" · "+title+" · "+result.ms.ToString("F2")+" ms · "+lead+" "+
             (result.probability.Length==0?result.evidence:result.probability[0].ToString("P1"));
         if(!f.Valid)return;
         if(action){
