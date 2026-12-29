@@ -83,17 +83,26 @@ public static class RouteReader {
             c=>c.R<70&&c.G<70&&c.B<86&&c.B>=c.R)==1;
     }
     public static RoutePage Read(Bitmap b) {
+        string evidence;
+        return ReadRoute(b,out evidence);
+    }
+    internal static RoutePage ReadRoute(Bitmap b,out string evidence) {
+        evidence="";
         var v=ButtonReader.Viewport(b.Size);
-        if(v.Width<750)return RoutePage.Unknown;
+        if(v.Width<750){evidence="窗口过小";return RoutePage.Unknown;}
         bool button=Coverage(b,v,1628,957,229,64,Gold)>.54;
         bool title=Coverage(b,v,810,209,329,82,Gold)>.08&&labels["gain"].Matches(b,v,.70);
         if((button||title)&&labels["end"].Matches(b,v,.72)){
             if(title){
                 // Do not click through a fading overlay into a new page.
-                if(button||!Divider(b,v,329)||!Divider(b,v,733)||!Blank(b,v))return RoutePage.Transition;
+                if(button)evidence="弹层与确认按钮重叠";
+                else if(!Divider(b,v,329)||!Divider(b,v,733))evidence="分隔线不清";
+                else if(!Blank(b,v))evidence="空白区域被遮挡";
+                if(evidence!="")return RoutePage.Transition;
+                evidence="终局、获得奖励、分隔线及空白处已核对";
                 return RoutePage.RewardPopup;
             }
-            if(!labels["ok"].Matches(b,v,.73))return RoutePage.Transition;
+            if(!labels["ok"].Matches(b,v,.73)){evidence="确认字样不清";return RoutePage.Transition;}
             bool other=Coverage(b,v,1344,960,236,60,Blue)>.46&&labels["again"].Matches(b,v,.70);
             return other||labels["reward"].Matches(b,v,.69)?RoutePage.Rewards:RoutePage.RankResult;
         }

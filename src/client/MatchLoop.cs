@@ -12,10 +12,15 @@ public sealed class MatchLoop {
     public bool Active {get{return State!=Step.Off;}}
     RoutePage candidate;
     bool stable;
-    DateTime due;
+    const int PopupLimit=3;
+    public int PopupAttempts {get;private set;}
+    public DateTime LastPopup {get;private set;}
+    bool popupBlocked;
+    DateTime due,retryAt,firstSeen,lastSeen;
     public void Debounce(){candidate=RoutePage.Unknown;stable=false;}
-    public void Start(){Completed=0;State=Step.Detecting;due=DateTime.MinValue;Debounce();}
-    public void Stop(){State=Step.Off;Debounce();}
+    void ResetPopup(){PopupAttempts=0;popupBlocked=false;retryAt=LastPopup=DateTime.MinValue;}
+    public void Start(){Completed=0;State=Step.Detecting;due=DateTime.MinValue;ResetPopup();Debounce();}
+    public void Stop(){State=Step.Off;ResetPopup();Debounce();}
     public bool CanReadTable {get{return State==Step.Detecting||State==Step.Playing||State==Step.Joining||State==Step.Queued;}}
     public bool Enter(Frame f){
         if(!Active||!CanReadTable||f.Replay)return false;
@@ -35,15 +40,25 @@ public sealed class MatchLoop {
             case RoutePage.Ranked:return start||State==Step.Rooms||State==Step.Modes;
             case RoutePage.Gold:return start||State==Step.Modes||State==Step.Joining;
             case RoutePage.RankResult:return start||State==Step.Playing||State==Step.Result||State==Step.AfterPopup;
-            case RoutePage.RewardPopup:return start||State==Step.Playing||State==Step.Result||State==Step.Returning;
+            case RoutePage.RewardPopup:return PopupAttempts<PopupLimit&&
+                (start||State==Step.Playing||State==Step.Result||State==Step.Returning||State==Step.AfterPopup);
             case RoutePage.Rewards:return start||State==Step.Playing||State==Step.Result||State==Step.AfterPopup||State==Step.Returning;
             default:return false;
         }
     }
     public bool Observe(RoutePage p,DateTime now){
         if(p==RoutePage.Waiting&&(State==Step.Detecting||State==Step.Joining||State==Step.Modes))State=Step.Queued;
-        if(!Permitted(p)||now<due){Debounce();return false;}
-        if(candidate!=p){candidate=p;stable=false;return false;}
+        bool popup=p==RoutePage.RewardPopup;
+        popupBlocked=popup&&PopupAttempts>=PopupLimit&&now>=due;
+        // The longer retry delay applies only to the overlay. A genuine
+        // confirmation or lobby page can progress on the normal schedule.
+        if(!Permitted(p)||now<due||popup&&now<retryAt){Debounce();return false;}
+        if(candidate!=p||popup&&(now<lastSeen||(now-lastSeen).TotalMilliseconds>600)){
+            candidate=p;stable=false;firstSeen=lastSeen=now;return false;
+        }
+        lastSeen=now;
+        // The text and frame can appear before the fade-in accepts clicks.
+        if(popup&&(now-firstSeen).TotalMilliseconds<700)return false;
         stable=true;return true;
     }
     public bool Verified(RoutePage prior,RoutePage fresh){return stable&&prior==candidate&&prior==fresh&&Permitted(fresh);}
@@ -54,11 +69,15 @@ public sealed class MatchLoop {
         switch(p){
             case RoutePage.Lobby:
                 if(State==Step.Returning||State==Step.Result||State==Step.AfterPopup)Completed++;
-                State=Step.Rooms;break;
+                ResetPopup();State=Step.Rooms;break;
             case RoutePage.Ranked:State=Step.Modes;break;
             case RoutePage.Gold:State=Step.Joining;break;
             case RoutePage.RankResult:State=Step.Result;break;
-            case RoutePage.RewardPopup:State=Step.AfterPopup;break;
+            case RoutePage.RewardPopup:
+                // A sent click is not evidence that the overlay closed.
+                PopupAttempts++;LastPopup=now;
+                retryAt=now.AddSeconds(PopupAttempts==1?2:4);
+                State=Step.AfterPopup;break;
             case RoutePage.Rewards:State=Step.Returning;break;
         }
     }
@@ -76,6 +95,8 @@ public sealed class MatchLoop {
     }
     public string WaitingText {
         get{
+            if(popupBlocked)return "奖励弹层仍在，已停止重试，请手动关闭弹层";
+            if(candidate==RoutePage.RewardPopup&&PopupAttempts>0)return "正在复核奖励弹层，准备重试";
             if(candidate!=RoutePage.Unknown)return "正在核对"+PageText(candidate);
             switch(State){
                 case Step.Detecting:return "正在识别当前阶段";
@@ -109,6 +130,14 @@ public partial class Desk {
         return !running||PendingMessage(out msg,Handle,0x312,0x312,0);
     }
     readonly MatchLoop cycle=new MatchLoop();
+    DateTime nextRewardLog;
+    bool rewardFocusLost;
+    void RewardFocus(bool foreground){
+        bool lost=!foreground;
+        if(cycle.State!=MatchLoop.Step.AfterPopup||rewardFocusLost==lost)return;
+        rewardFocusLost=lost;
+        TraceEvent("连打",foreground?"奖励等待 · 已回到前台，重新核对":"奖励等待 · 已切到后台，暂停操作");
+    }
     void ClearMatch(string text){
         tip.Hide();pilot.Reset();scenes.Reset();rivers.Reset();vision.ClearBoardCache();
         lastKey=shownSL=watchKey=recentOffer="";wasPanel=false;
@@ -117,15 +146,24 @@ public partial class Desk {
         detail.Text="段位场   ›   金之间   ›   四人南       保持雀魂在前台，按 F8 停止。";
     }
     bool RouteFrame(Bitmap b,Rectangle bounds){
-        var page=RouteReader.Read(b);
+        RewardFocus(true);
+        string evidence;
+        var page=RouteReader.ReadRoute(b,out evidence);
         var before=cycle.State;
-        bool ready=cycle.Observe(page,DateTime.UtcNow);
+        DateTime now=DateTime.UtcNow;
+        bool ready=cycle.Observe(page,now);
+        if(before==MatchLoop.Step.AfterPopup&&now>=nextRewardLog){
+            TraceEvent("连打","奖励等待 已发出="+cycle.PopupAttempts+" 距上次点击="+
+                (int)(now-cycle.LastPopup).TotalSeconds+"秒 页面="+page+" "+evidence+" "+cycle.WaitingText);
+            nextRewardLog=now.AddSeconds(60);
+        }
         if(before!=cycle.State)TraceEvent("连打","已匹配排队，停止点选，等待牌桌");
         if(page==RoutePage.Unknown&&cycle.CanReadTable)return false;
         tip.Hide();
         if(cycle.State!=MatchLoop.Step.Playing||page!=RoutePage.Unknown)headline.Text=cycle.WaitingText;
         status.Text="自动连打 · "+cycle.WaitingText+"    F8 停止";
-        if(!ready||Desktop.GetForegroundWindow()!=target||Desktop.Bounds(target)!=bounds)return true;
+        if(!ready)return true;
+        if(Desktop.GetForegroundWindow()!=target||Desktop.Bounds(target)!=bounds){cycle.Debounce();return true;}
         using(var check=Desktop.Capture(bounds)){
             if(!cycle.Verified(page,RouteReader.Read(check))){
                 cycle.Debounce();TraceEvent("连打","页面变化，取消点击 "+page);return true;
@@ -134,11 +172,17 @@ public partial class Desk {
             if(HotkeyPending())return true;
             string reason;
             if(!Desktop.Click(target,bounds,area,out reason)){
+                cycle.Debounce();
                 TraceEvent("点击失败","连打 "+page+" "+reason);status.Text=reason;return true;
             }
             cycle.Sent(page,DateTime.UtcNow);
+            if(page==RoutePage.RewardPopup){
+                rewardFocusLost=false;
+                nextRewardLog=cycle.LastPopup.AddSeconds(2);
+            }
             if(page==RoutePage.Lobby)ClearMatch("自动连打 · 已完成 "+cycle.Completed+" 场");
-            TraceEvent("连打","已点击 "+MatchLoop.PageText(page)+" "+BoundsText(area)+" · "+cycle.WaitingText);
+            string attempt=page==RoutePage.RewardPopup?" 第"+cycle.PopupAttempts+"次":"";
+            TraceEvent("连打","已点击 "+MatchLoop.PageText(page)+attempt+" "+BoundsText(area)+" · "+cycle.WaitingText);
             status.Text="自动连打 · "+cycle.WaitingText+"    F8 停止";
         }
         return true;

@@ -370,6 +370,7 @@ public partial class Desk : Form {
             if(binding&&!BindGame())return;
             if(Desktop.GetForegroundWindow()!=target||!Desktop.Game(target)){
                 if(cycle.Active&&Desktop.Game(target)){
+                    RewardFocus(false);
                     stalled.Reset();tip.Hide();cycle.Debounce();status.Text="连打暂停 · 等待原雀魂窗口回到前台    F8 停止";return;
                 }
                 resumeAuto=automatic;Stop("目标窗口已切换。点击重置可清空本局并重新连接。"+(recentOffer==""?"":Environment.NewLine+"上次操作　"+recentOffer));interrupted=true;return;
