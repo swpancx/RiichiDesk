@@ -1,10 +1,11 @@
 {
-  "tag": "v2.2-fix",
+  "tag": "v2.3",
   "sl": true,
   "models": false,
   "temporal": false,
-  "sha256": "bce313a84d24814bfa265abee0541179b419a8913996dd47b439e96915915a41",
+  "sha256": "cf9030a9bb7e4492a7bd63151a274494c0834f2897461cb157b4d98b90729341",
   "sources": [
+    "src/Release.cs",
     "src/Desktop.cs",
     "src/client/TableState.cs",
     "src/ExpectedValue.cs",

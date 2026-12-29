@@ -13,7 +13,6 @@ using System.Reflection;
 [assembly: AssemblyProduct("RiichiDesk " + RiichiDesk.Release.Display)]
 
 namespace RiichiDesk {
-internal static class Release { public const string Version="2.2.0.1", Display="2.2"; }
 sealed class TableHint : Form {
     public TableHint(){
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
