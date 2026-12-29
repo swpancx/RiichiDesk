@@ -59,6 +59,39 @@ public partial class Vision {
             return id;
         }
     }
+    // A pulsing highlight can whiten dark strokes or tint the paper. Compare the
+    // five ink positions and a fresh, colour-normalised crop before using the rank.
+    int CheckBambooOffer(Pixels pixels,Surface face,RotateFlipType rotation,
+                         HandTile a,HandTile b,Frame f,RiverTile spot){
+        if(!spot.Highlighted||Tiles.Base(a.Id)!=22||Tiles.Base(b.Id)!=22||
+           Math.Max(a.Error,b.Error)>.50||Math.Min(a.Margin,b.Margin)<.04||
+           !FitsPrompt(f,spot.Seat,22)||f.Known[22]>=4)return -1;
+        using(var flat=FlatFace(pixels,face,rotation,.022))
+        using(var ink=new Bitmap(flat.Width,flat.Height)){
+            int[] red=new int[5],green=new int[5];
+            int stray=0;
+            for(int y=0;y<flat.Height;y++)for(int x=0;x<flat.Width;x++){
+                var c=flat.GetPixel(x,y);
+                bool r=c.R-c.G>30&&c.R-c.B>30&&c.G-c.B<45;
+                bool g=c.G-c.R>22&&c.G-c.B>10;
+                ink.SetPixel(x,y,r?Color.FromArgb(165,22,22):g?Color.FromArgb(12,88,50):Color.Gainsboro);
+                if(!r&&!g)continue;
+                int col=x*3/flat.Width;
+                if(col==1&&(y*5<flat.Height||y*5>=flat.Height*4)){stray++;continue;}
+                int zone=col==1?4:col/2+(y*2<flat.Height?0:2);
+                if(r)red[zone]++;else green[zone]++;
+            }
+            int area=flat.Width*flat.Height;
+            int min=Math.Max(5,area/80);
+            if(red[4]<min||stray>area/38)return -1;
+            bool outerRed=red.Take(4).All(n=>n>=min)&&green.Sum()<min;
+            bool outerGreen=green.Take(4).All(n=>n>=min)&&red.Take(4).Sum()<min;
+            if(!outerRed&&!outerGreen)return -1;
+            var shape=Match(ink,new Rectangle(Point.Empty,ink.Size),true,true,H,false,false,false,true);
+            f.RecordRecovery("五索图案["+ScoreNote(shape)+"]");
+            return shape.Id==(outerRed?36:22)&&shape.Error<.21&&shape.Margin>.05?22:-1;
+        }
+    }
     bool VerifyFaint(Pixels pixels,Surface face,RotateFlipType rotation,HandTile a,HandTile b,Frame f){
         // Two resizes of one crop are correlated. Require agreement from
         // a different crop, including the numeral alone on characters.
@@ -109,6 +142,7 @@ public partial class Vision {
                     if((!a.Accepted||!c.Accepted||a.Id!=c.Id||Math.Min(a.Error,c.Error)>.14)&&
                        !VerifyFaint(p,face,rotation,a,c,f)){
                         spot.Id=CheckCharacterOffer(p,face,rotation,a,c,f,spot);
+                        if(spot.Id<0)spot.Id=CheckBambooOffer(p,face,rotation,a,c,f,spot);
                         if(spot.Id<0){
                             f.RecordRecovery("河尾待定"+seat+"["+ScoreNote(a)+","+ScoreNote(c)+"]");
                             continue;

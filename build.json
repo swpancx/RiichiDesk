@@ -1,9 +1,9 @@
 {
-  "tag": "v2.7",
+  "tag": "v2.8",
   "sl": true,
   "models": true,
   "temporal": false,
-  "sha256": "d49bb9c9cf4bc34dfa09be9ea378c2e4747963dea5fb569ad6e7088b8b64b3cb",
+  "sha256": "ad375b00643c2c016f311861d4125812b545fde34da87ceae9cf87c391cecb7b",
   "sources": [
     "src/Release.cs",
     "src/Desktop.cs",

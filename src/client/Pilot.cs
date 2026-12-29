@@ -20,7 +20,7 @@ public partial class TablePilot {
         return a==null?b==null:b!=null&&a.Id==b.Id&&RiverLedger.SamePlace(a,b);
     }
     readonly Strategy strategy;
-    Frame beforeCall,riichiHand,lastWaiting,orphanOpening;
+    Frame beforeCall,riichiHand,lastWaiting,orphanOpening,pendingDeal;
     int observedOpen;
     bool tableSeen,discardLocked,declared,won;
     bool autoWinSent,autoWinConfirmed;
@@ -42,12 +42,12 @@ public partial class TablePilot {
     public string Hint {get;private set;}
     public bool NeedsManual {get{return lastOffer!=null&&retried;}}
     public TablePilot(Strategy s){strategy=s;}
-    public void Reset(){ClearSL();ResetAutoWin();orphanOpening=null;beforeCall=null;riichiHand=null;declared=false;won=false;tableSeen=false;discardLocked=false;chosenPair="";
+    public void Reset(){ClearSL();ResetAutoWin();pendingDeal=null;orphanOpening=null;beforeCall=null;riichiHand=null;declared=false;won=false;tableSeen=false;discardLocked=false;chosenPair="";
         passedReachHand="";lastHand=commitHand=new int[0];resultColors=null;lastWaiting=null;observedOpen=0;lastOffer=null;
         pendingUntil=retryAfter=pairRetryAt=DateTime.MinValue;pendingBounds=stableArea=Rectangle.Empty;
         pairRetried=retried=false;pairObservations=missingOfferFrames=0;offerLayout="";
         waitFrames=stable=settling=0;stableKey=lastSent=waitingKey="";Hint="";}
-    public void Moved(){ClearSL();stableKey=chosenPair=passedReachHand="";stable=0;beforeCall=riichiHand=lastWaiting=null;lastOffer=null;}
+    public void Moved(){ClearSL();stableKey=chosenPair=passedReachHand="";stable=0;pendingDeal=beforeCall=riichiHand=lastWaiting=null;lastOffer=null;}
     void ProjectOrphans(Frame f){
         if(orphanOpening==null||!f.Valid||f.Replay)return;
         bool same=f.Open==0&&f.SeatWind==orphanOpening.SeatWind&&f.RoundWind==orphanOpening.RoundWind&&
@@ -56,7 +56,29 @@ public partial class TablePilot {
         if(!same)orphanOpening=null;
         f.KokushiRoute=same;
     }
+    // A dealer can start on 14 tiles without ever showing a waiting hand.
+    // Keep the previous round intact during a single unreadable animation.
+    bool CheckDeal(Frame f){
+        var previous=(declared||won)&&commitHand.Length==34?commitHand:previousAutoHand??lastHand;
+        if(previous.Length!=34||!EarlyTable(f)||f.Riichi[0]||f.PossiblePrompt||
+           f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish||h.Kind==Command.Ended||
+                            h.Kind==Command.Tsumo||h.Kind==Command.Ron)||
+           Tiles.Counts(f.Ids).Zip(previous,(a,b)=>Math.Max(0,a-b)).Sum()<5){
+            pendingDeal=null;
+            return true;
+        }
+        if(!SameTurn(pendingDeal,f)){
+            pendingDeal=f;
+            stable=0;stableKey="";
+            f.RecordRecovery("新局待确认");
+            return false;
+        }
+        f.RecordRecovery("新局已确认[上局立直="+declared+",和牌="+won+",切牌锁="+discardLocked+"]");
+        Reset(); // clears transient decisions; leaves the selected SL policy loaded
+        return true;
+    }
     public void Observe(Frame f){
+        if(!CheckDeal(f))return;
         TrackResponse(f);
         if(f.Valid&&(f.Waiting||passForDiscard!=f.Signature))passForDiscard="";
         if(f.Replay||f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish||h.Kind==Command.Ended)){
@@ -64,11 +86,7 @@ public partial class TablePilot {
         }
         else if(f.Valid&&!f.Replay){
             lastOpen=f.Open>0?f:null;
-            var hand=Tiles.Counts(f.Ids.Concat(f.Meld));
-            // A new deal can arrive without an observed result dialog, including a repeat deal.
-            if(previousAutoHand!=null&&EarlyTable(f)&&hand.Zip(previousAutoHand,(a,b)=>Math.Max(0,a-b)).Sum()>=5)
-                ResetAutoWin();
-            previousAutoHand=hand;
+            previousAutoHand=Tiles.Counts(f.Ids.Concat(f.Meld));
         }
         if(chosenPair!="")pairObservations++;
         ProjectOrphans(f);
@@ -163,6 +181,7 @@ public partial class TablePilot {
     }
     public Move PlanAutomatic(Bitmap b,Vision vision,Frame f,bool switchOnly=false){prediction=null;
         Hint="";
+        if(pendingDeal!=null){Hint="正在确认新局手牌";return null;}
         // Read the sidebar directly, even when the table analysis was cached.
         if(!autoWinConfirmed&&EarlyTable(f)&&f.Buttons.Count==0&&!f.PossiblePrompt
             &&!won&&!declared&&beforeCall==null&&riichiHand==null&&chosenPair==""){
@@ -178,6 +197,7 @@ public partial class TablePilot {
     }
     public Move Plan(Bitmap b,Vision vision,Frame f){prediction=null;
         Hint="";
+        if(pendingDeal!=null){Hint="正在确认新局手牌";return null;}
         if(f.Replay)return null;
         var buttons=f.Buttons;
         if(buttons.Any(h=>h.Kind==Command.Ended))return null;
@@ -302,6 +322,10 @@ public partial class TablePilot {
         if(strategy.Shanten(Tiles.Counts(f.Ids),f.Open)<0&&f.Open==0)return null;
         if(reached){
             var draw=f.Row.Last();
+            if(declared&&!f.Riichi[0]&&commitHand.Length==34&&
+               Tiles.Counts(f.Ids).Zip(commitHand,(a,b)=>Math.Max(0,a-b)).Sum()>=5){
+                Hint="手牌与立直时不符，等待确认新局";return null;
+            }
             if(f.Row.Count>1&&draw.Face.Left-f.Row[f.Row.Count-2].Face.Right<draw.Face.Width*.12)return null;
             return draw.Disabled?null:Tile(f,f.Row.Count-1);
         }

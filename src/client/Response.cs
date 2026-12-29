@@ -9,11 +9,14 @@ public partial class Frame {
     // never considered fresh evidence on their own.
     internal RiverTile[] PastPlaces=Array.Empty<RiverTile>();
     internal bool OfferReread;
-    internal Frame WithRecoveredOffer(int index){
-        var copy=WithOffer(PastPlaces[index]);
+    internal Frame WithoutPastSlot(int index){
+        var copy=(Frame)MemberwiseClone();
         copy.PastRiver=PastRiver.Where((t,i)=>i!=index).ToArray();
         copy.PastPlaces=PastPlaces.Where((t,i)=>i!=index).ToArray();
         return copy;
+    }
+    internal Frame WithRecoveredOffer(int index){
+        return WithoutPastSlot(index).WithOffer(PastPlaces[index]);
     }
     // Use an isolated copy for the response window. Never write inferred tiles to the ledger.
     internal Frame WithOffer(RiverTile t){
@@ -163,8 +166,36 @@ public partial class TablePilot {
             var same=f.UnreadRiverPlaces.Where(t=>RiverLedger.SamePlace(t,recentDiscard)).ToArray();
             if(same.Length==1)unresolved=same[0];
         }
-        if(unresolved!=null&&(f.PastPlaces.Any(t=>RiverLedger.SamePlace(t,unresolved))||
-            f.Rivers.Any(t=>RiverLedger.SamePlace(t,unresolved))))return Prediction.Skip("offer");
+        if(unresolved!=null){
+            if(f.Rivers.Any(t=>RiverLedger.SamePlace(t,unresolved))){
+                f.RecordRecovery("来牌位置重叠");return Prediction.Skip("offer");
+            }
+            var matches=Enumerable.Range(0,f.PastPlaces.Length)
+                .Where(i=>RiverLedger.SamePlace(f.PastPlaces[i],unresolved)).ToArray();
+            if(matches.Length!=0){
+                // A discard can be logged just before its gold outline hides
+                // the face. Replace that one slot in each hypothetical hand,
+                // never add a second copy or assume the old tile was right.
+                bool blink=recentDiscard!=null&&recentDiscard.Highlighted&&recentDiscard.Id<0&&
+                    RiverLedger.SamePlace(recentDiscard,unresolved)&&SameMenu(lastResponseView,f)&&
+                    (DateTime.UtcNow-discardAt).TotalSeconds<=1.8;
+                int i=matches[0];
+                f.RecordRecovery("来牌同格"+unresolved.Seat+"@"+unresolved.Position.X+"."+unresolved.Position.Y+
+                    "旧读["+string.Join(",",matches.Select(k=>f.PastPlaces[k].Id))+"]");
+                if(matches.Length!=1||f.PastPlaces.Length!=f.PastRiver.Length||
+                   f.PastRiver[i]!=f.PastPlaces[i].Id||(!unresolved.Highlighted&&!blink)||
+                   f.UnreadRiverPlaces.Count(t=>RiverLedger.SamePlace(t,unresolved))!=1||
+                   !EndOfRiver(f,unresolved)||f.PastPlaces.Any(t=>t.Seat==unresolved.Seat&&RiverLedger.LaterPlace(t,unresolved))||
+                   f.Known.Max()>4)return Prediction.Skip("offer");
+                var trial=f.WithoutPastSlot(i);
+                var answer=Consensus(trial,unresolved);
+                if(answer.head=="A"){
+                    answer.offerKey+="|slot="+f.PastRiver[i];
+                    answer.evidence="同格复核 · "+answer.evidence;
+                }
+                return answer;
+            }
+        }
         return Consensus(f,unresolved);
     }
     // Average seat probabilities only for one unambiguous tile. Different possible
@@ -197,7 +228,7 @@ public partial class TablePilot {
                 keys.Add(OfferId(offer));elapsed+=answer.ms;
             }
         }
-        if(hypotheses.Count==0)return Prediction.Skip("offer");
+        if(hypotheses.Count==0){f.RecordRecovery("未找到合法来牌");return Prediction.Skip("offer");}
         Func<Prediction> split=()=>{
             var r=Prediction.Skip("offer_split");
             r.evidence="分歧["+string.Join(",",hypotheses.Select((h,i)=>keys[i]+"="+h.Action(h.rank[0])))+"]";
