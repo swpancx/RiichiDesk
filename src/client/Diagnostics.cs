@@ -132,7 +132,8 @@ public partial class Desk {
             var pred=owner.prediction;
             string evidence=pred==null?"":pred.evidence;
             string why=pred==null?"":pred.reason;
-            string key=f.Signature+"|"+f.Valid+"|"+menu+"|"+result+"|"+why+"|"+owner.Hint;
+            string details=f.DiagnosticDetails();
+            string key=f.Signature+"|"+f.Valid+"|"+menu+"|"+result+"|"+why+"|"+owner.Hint+"|"+details;
             if(stage=="识别"){
                 if(wasPanel&&!panel)TraceEvent("提示消失","手牌数="+f.Row.Count+" 副露="+f.Open);
                 wasPanel=panel;
@@ -148,6 +149,7 @@ public partial class Desk {
                 " 牌河="+f.Rivers.Count+"+"+f.PastRiver.Length+" 未读="+f.UnreadRiverPlaces.Count+
                 " 牌数冲突="+over+" 高亮="+marks+" 按钮="+menu+" 疑似遗漏="+f.PossiblePrompt+
                 " 依据="+evidence+" SL="+ranks+" 动作="+chosen+" 原因="+why+" "+owner.Hint+
+                (details==""?"":" 核对="+details)+
                 (m!=null&&m.ResponseKey!=""?" 响应="+m.ResponseKey:""));
             diagnosticButton.Text=journal.Failure==""?"诊断日志":"日志写入异常";
         }catch(Exception e){TraceEvent("诊断异常",e.GetType().Name);}

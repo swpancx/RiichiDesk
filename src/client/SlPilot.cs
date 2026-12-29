@@ -11,7 +11,7 @@ public partial class TablePilot {
     internal void ChangePolicy(IPolicy value){
         policy=value;prediction=null;stableKey="";stable=0;
     }
-    void ClearSL(){prediction=null;pendingSLPair=null;passForDiscard="";ClearResponse();}
+    void ClearSL(){prediction=null;pendingSLPair=null;pendingCalled=-1;lastOpen=null;passForDiscard="";ClearResponse();}
     internal static string Explain(string reason){
         switch(reason){
             case "model":return "SL 模型未加载";
@@ -50,6 +50,7 @@ public partial class TablePilot {
                 (!f.Rivers.Any(t=>t.Seat!=0&&t.Highlighted)||f.Buttons.Any(h=>h.ContrastRecovered));
             if(command==Command.Chi||command==Command.Pon){
                 var selected=prediction.candidates.Single(c=>c[0]==best);
+                move.CalledId=selected[1];
                 move.SLPair=new[]{selected[2],selected[3]};
                 Hint="SL 建议"+Hit.Name(command)+"，使用"+Tiles.Name(selected[2])+"、"+Tiles.Name(selected[3]);
             }else Hint="SL 建议"+Hit.Name(command);

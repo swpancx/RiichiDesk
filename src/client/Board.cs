@@ -17,7 +17,6 @@ public sealed class RiverLedger {
     sealed class Claim {public int Id,Seat,Frames;}
     readonly List<Claim> claims=new List<Claim>();
     readonly List<Slot> slots=new List<Slot>();
-    readonly List<RiverTile> retired=new List<RiverTile>();
     readonly Dictionary<int,RiverTile> discardsBySeat=new Dictionary<int,RiverTile>();
     readonly int[] stickFrames=new int[4];
     readonly ulong[] passedAfterRiichi=new ulong[4];
@@ -59,7 +58,7 @@ public sealed class RiverLedger {
     int previousWall=-1,previousRound=-1,previousSeat=-1,previousHonba=-1;
     readonly List<TileGroup> publicGroups=new List<TileGroup>();
     public void Reset(){
-        slots.Clear();retired.Clear();claims.Clear();publicGroups.Clear();discardsBySeat.Clear();
+        slots.Clear();claims.Clear();publicGroups.Clear();discardsBySeat.Clear();
         Array.Clear(stickFrames,0,4);Array.Clear(passedAfterRiichi,0,4);Array.Clear(riverEnds,0,4);
         earlierCalls=new int[136];priorHand=null;previousWall=previousRound=previousSeat=previousHonba=-1;indicators=new int[0];glints.Clear();flashing.Clear();
     }
@@ -120,10 +119,9 @@ public sealed class RiverLedger {
                     passedAfterRiichi[seat]|=1UL<<Tiles.Base(tile.Id);
                 slot.PendingRiichi=0;
             }
-            if(slot.Tile.Id!=tile.Id||slot.InMeld){
-                if(slot.Missing>=3&&!slot.InMeld&&slot.Tile.Id!=tile.Id)retired.Add(slot.Tile);
-                slot.InMeld=false;
-            }
+            // A reclassified or reused position owns only one visible tile.
+            // Keep discard history separately for safety analysis.
+            slot.InMeld=false;
             slot.Tile=tile;slot.Missing=0;
         }
         // A face that is present but unreadable still occupies a place in
@@ -138,7 +136,7 @@ public sealed class RiverLedger {
         if(following)for(int id=0;id<calls.Length;id++)for(int k=earlierCalls[id];k<calls[id];k++)
             claims.Add(new Claim{Id=id%34,Seat=id/34,Frames=4});
         foreach(var claim in claims.ToArray()){
-            var taken=slots.Where(s=>!s.InMeld&&s.Missing>0&&s.Missing<=4&&s.Tile.Seat!=claim.Seat&&s.Tile.Id==claim.Id)
+            var taken=slots.Where(s=>!s.InMeld&&s.Missing>0&&s.Missing<=4&&s.Tile.Seat!=claim.Seat&&Tiles.Base(s.Tile.Id)==claim.Id)
                 .OrderBy(s=>s.Missing).FirstOrDefault();
             if(taken!=null)taken.InMeld=true;
             if(taken!=null||--claim.Frames==0)claims.Remove(claim);
@@ -149,17 +147,48 @@ public sealed class RiverLedger {
         if(f.Replay)return;
         f.PassedAfterRiichi=(ulong[])passedAfterRiichi.Clone();
         ProjectGroups(f);
-        if(f.Indicators.Length<indicators.Length){f.Indicators=indicators;f.FullPanel=false;}
+        if(f.Indicators.Length<indicators.Length){
+            if(indicators.Take(f.Indicators.Length).SequenceEqual(f.Indicators)
+                &&Fits(f,indicators.Skip(f.Indicators.Length))){
+                f.Indicators=indicators;f.FullPanel=false;
+            }else f.RecordRecovery("忽略旧指示牌["+string.Join(",",indicators)+"]");
+        }
         f.FlashDora=flashing.OrderBy(x=>x).ToArray();
         for(int seat=0;seat<4;seat++)if(stickFrames[seat]>=2)f.Riichi[seat]=true;
-        var absent=slots.Where(s=>!s.InMeld&&!f.Rivers.Any(t=>SamePlace(t,s.Tile))).Select(s=>s.Tile.Id);
-        f.PastRiver=absent.Concat(retired.Select(t=>t.Id)).ToArray();
+        var absent=slots.Where(s=>!s.InMeld&&!f.Rivers.Any(t=>SamePlace(t,s.Tile))).Select(s=>s.Tile.Id).ToArray();
+        // Reject the ambiguous history for this face, never a current observation.
+        // Project also runs against a fresh screenshot before a click, without Update.
+        f.PastRiver=Array.Empty<int>();
+        if(absent.Length!=0){
+            var visible=f.Known;
+            var cached=Tiles.Counts(absent);
+            for(int i=0;i<cached.Length;i++)if(cached[i]>0&&visible[i]+cached[i]>4)
+                f.RecordRecovery("忽略旧河"+i+"x"+cached[i]+"("+f.Sources(i)+")");
+            f.PastRiver=absent.Where(id=>visible[Tiles.Base(id)]+cached[Tiles.Base(id)]<=4).ToArray();
+        }
         f.EarlierDiscards=discardsBySeat.Values.ToList();
+    }
+    static bool Fits(Frame f,IEnumerable<int> extra){
+        return Tiles.Counts(f.Ids.Concat(f.Meld).Concat(f.Rivers.Select(t=>t.Id))
+            .Concat(f.ExposedIds).Concat(f.Indicators).Concat(extra)).Max()<=4;
     }
     void ProjectGroups(Frame f){
         for(int seat=1;seat<4;seat++){
             var previous=publicGroups.Where(g=>g.Seat==seat).ToList();
-            if(previous.Sum(g=>g.Ids.Length)<=f.OpponentGroups.Where(g=>g.Seat==seat).Sum(g=>g.Ids.Length))continue;
+            if(previous.Count==0)continue;
+            var current=f.OpponentGroups.Where(g=>g.Seat==seat).ToList();
+            if(previous.Sum(g=>g.Ids.Length)<=current.Sum(g=>g.Ids.Length))continue;
+            var missing=previous.ToList();
+            foreach(var group in current){
+                var match=missing.FirstOrDefault(g=>g.Called==group.Called&&
+                    g.Ids.OrderBy(i=>i).SequenceEqual(group.Ids.OrderBy(i=>i)));
+                if(match==null){missing.Clear();break;}
+                missing.Remove(match);
+            }
+            if(missing.Count==0||!Fits(f,missing.SelectMany(g=>g.Ids))){
+                f.RecordRecovery("忽略旧副露"+seat+"["+string.Join(",",previous.SelectMany(g=>g.Ids))+"]");
+                continue;
+            }
             f.OpponentGroups=f.OpponentGroups.Where(g=>g.Seat!=seat).Concat(previous).ToList();
         }
     }

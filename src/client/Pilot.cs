@@ -8,6 +8,7 @@ namespace RiichiDesk {
 public class Move {
     public Command Kind;public Rectangle Area;public string State;public int Index=-1;
     public bool Retry; internal int[] SLPair; internal bool SLPass;
+    internal int CalledId=-1;
     internal string ResponseKey="";
     internal bool NeedsConfirmation;
     public string Key {get{return Kind+"|"+Index+"|"+State+(SLPair==null?"":"|"+string.Join(",",SLPair))+"|"+ResponseKey;}}
@@ -53,8 +54,11 @@ public partial class TablePilot {
     public void Observe(Frame f){
         TrackResponse(f);
         if(f.Valid&&(f.Waiting||passForDiscard!=f.Signature))passForDiscard="";
-        if(f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish||h.Kind==Command.Ended))ResetAutoWin();
+        if(f.Replay||f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish||h.Kind==Command.Ended)){
+            ResetAutoWin();lastOpen=null;beforeCall=null;lastWaiting=null;
+        }
         else if(f.Valid&&!f.Replay){
+            lastOpen=f.Open>0?f:null;
             var hand=Tiles.Counts(f.Ids.Concat(f.Meld));
             // A new deal can arrive without an observed result dialog, including a repeat deal.
             if(previousAutoHand!=null&&EarlyTable(f)&&hand.Zip(previousAutoHand,(a,b)=>Math.Max(0,a-b)).Sum()>=5)
@@ -95,9 +99,14 @@ public partial class TablePilot {
         if(f.Buttons.Count==0){if(++settling>=2&&!lastSent.StartsWith("Discard|")){lastSent="";resultColors=null;}}else settling=0;
     }
     public Frame Repair(Bitmap b,Vision vision,Frame f){
-        if(f.Replay)return f;
+        if(f.Replay||f.Valid||f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish||h.Kind==Command.Ended))return f;
+        if(f.Open==0&&f.Row.Count>0&&f.Row.Count<=11&&f.Row.Count%3!=0&&f.Row.All(t=>t.Accepted)){
+            var proof=ExpectedGroups(f,b.Size);
+            var recovered=vision.CheckExposed(b,f,proof);
+            if(recovered!=null)return recovered;
+        }
         var prior=beforeCall??lastWaiting;
-        if(prior==null||f.Valid)return f;
+        if(prior==null)return f;
         if(beforeCall==null&&f.Buttons.Any(h=>h.Kind==Command.Chi||h.Kind==Command.Pon)){
             var checkedHand=vision.RepairAfterCall(b,prior,prior.Row.Count);
             if(checkedHand.Valid&&checkedHand.Waiting&&checkedHand.Ids.SequenceEqual(prior.Ids)&&checkedHand.Meld.SequenceEqual(prior.Meld))
@@ -346,7 +355,7 @@ public partial class TablePilot {
         passForDiscard=m.SLPass?f.Signature:"";
         switch(m.Kind){
             case Command.Riichi:riichiHand=f;break;
-            case Command.Chi:case Command.Pon:beforeCall=f;discardLocked=false;chosenPair="";break;
+            case Command.Chi:case Command.Pon:beforeCall=f;pendingCalled=m.CalledId;discardLocked=false;chosenPair="";break;
             case Command.Pair:chosenPair=m.State;pairObservations=0;pairRetryAt=DateTime.UtcNow.AddMilliseconds(950);pairRetried=false;break;
             case Command.Discard:if(riichiHand!=null){declared=true;commitHand=Tiles.Counts(riichiHand.Ids);}riichiHand=null;beforeCall=null;passedReachHand="";discardLocked=true;break;
             case Command.Pass:beforeCall=null;if(f.Buttons.Any(h=>h.Kind==Command.Riichi))passedReachHand=f.Signature;break;
@@ -354,7 +363,7 @@ public partial class TablePilot {
             case Command.Ron:case Command.Tsumo:won=true;commitHand=lastHand;break;
             case Command.Round:case Command.Finish:
                 ResetAutoWin();
-                orphanOpening=null;lastWaiting=null;observedOpen=0;
+                orphanOpening=null;lastWaiting=null;lastOpen=null;observedOpen=0;
                 resultColors=PanelColors(b);resultTime=DateTime.UtcNow;
                 beforeCall=riichiHand=null;won=declared=discardLocked=false;passedReachHand="";break;
         }

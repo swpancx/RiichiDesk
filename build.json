@@ -1,9 +1,9 @@
 {
-  "tag": "v2.2",
+  "tag": "v2.2-fix",
   "sl": true,
   "models": false,
   "temporal": false,
-  "sha256": "ef25c23e061e3878661a65e2f1079ce3d21ae314b9a953b5bbf97b95b80bd6cf",
+  "sha256": "bce313a84d24814bfa265abee0541179b419a8913996dd47b439e96915915a41",
   "sources": [
     "src/Desktop.cs",
     "src/client/TableState.cs",
@@ -20,6 +20,7 @@
     "src/client/HandAnalysis.cs",
     "src/client/ModelView.cs",
     "src/client/Pilot.cs",
+    "src/client/Recovery.cs",
     "src/client/Response.cs",
     "src/client/SlPilot.cs",
     "src/client/Vision.cs"

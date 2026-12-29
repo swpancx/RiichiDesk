@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: AssemblyProduct("RiichiDesk " + RiichiDesk.Release.Display)]
 
 namespace RiichiDesk {
-internal static class Release { public const string Version="2.2.0.0", Display="2.2"; }
+internal static class Release { public const string Version="2.2.0.1", Display="2.2"; }
 sealed class TableHint : Form {
     public TableHint(){
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
@@ -374,7 +374,7 @@ public partial class Desk : Form {
             if(bounds!=lastBounds){pilot.Moved();scenes.Reset();lastKey="";lastBounds=bounds;}
             using(var b=Desktop.Capture(bounds)){
                 bool changed;
-                Frame f=pilot.Repair(b,vision,scenes.Read(b,ReadTable,out changed));
+                Frame f=pilot.Repair(b,vision,scenes.Read(b,ReadTable,out changed).ForTick());
                 bool result=f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish||h.Kind==Command.Ended);
                 if(result){
                     rivers.Reset();scenes.Reset();vision.ClearBoardCache();
