@@ -31,8 +31,15 @@ public class Choice {
     public int MinimumDamaRon,DrawTenpaiCredit;
     public double Adjusted {get{return (1-DealInChance)*(Expected+FirstWinCredit+DrawTenpaiCredit-DeclarationCost)-ExpectedLoss;}}
     public List<int> Draws=new List<int>();
+    public List<int> RonDraws=new List<int>(),TsumoDraws=new List<int>();
+    public int WinningOuts;
+    public List<int> TenpaiDraws;
+    public int TenpaiOuts;
+    public IEnumerable<int> WinningDraws {get{return RonDraws.Union(TsumoDraws).OrderBy(i=>i);}}
 }
+public enum OpeningPreference { Automatic, Abort, Orphans }
 public partial class Strategy {
+    public OpeningPreference OpeningPolicy;
     // For every legal local completion retain its unary tile counts. Popcount of
     // the intersection gives exactly the number already present in the hand.
     readonly List<ulong>[,] suited=BuildShapes(9), honors=BuildShapes(7), outsideShapes=BuildShapes(9,true);
@@ -164,8 +171,73 @@ public partial class Strategy {
     public List<Choice> Rank(int[] ids,params int[] meld) {
         return RankKnown(ids,Tiles.Counts(ids.Concat(meld)));
     }
+    public static bool NineTerminalsOpening(Frame f){
+        if(!f.Valid||f.Open!=0||f.Waiting||f.Riichi.Any(x=>x)||f.OpponentGroups.Count!=0)return false;
+        if(f.PastRiver.Length>0||f.Rivers.Concat(f.UnreadRiverPlaces).Any(t=>t.Seat==0)||
+           f.EarlierDiscards.Any(t=>t.Seat==0)||f.Rivers.Count+f.UnreadRiverPlaces.Count>3)return false;
+        return f.EstimatedWall>=66&&f.EstimatedWall<=69&&f.Ids.Select(Tiles.Base).Distinct().Count(Outside)>=9;
+    }
+    static int OrphanDistance(int[] c){return 13-Ends.Count(i=>c[i]>0)-(Ends.Any(i=>c[i]>=2)?1:0);}
+    public bool PursueOrphans(Frame f){
+        if(f.Open!=0)return false;
+        int[] c=Tiles.Counts(f.Ids);int kinds=Ends.Count(i=>c[i]>0);
+        bool opening=kinds>=9&&NineTerminalsOpening(f);
+        if(opening&&OpeningPolicy==OpeningPreference.Abort)return false;
+        bool chosen=f.KokushiRoute||opening&&OpeningPolicy==OpeningPreference.Orphans;
+        if(kinds<9||!chosen&&(kinds<10||kinds==10&&!Ends.Any(i=>c[i]>=2)))return false;
+        var known=f.Known;
+        return !Ends.Any(i=>c[i]==0&&known[i]>=4)&&
+            (Ends.Any(i=>c[i]>=2)||Ends.Any(i=>c[i]+Math.Max(0,4-known[i])>=2));
+    }
+    static Choice OrphanProgress(int[] c,int[] known){
+        var a=new Choice{Distance=OrphanDistance(c)};
+        foreach(int id in Ends){
+            if(known[id]>=4)continue;
+            c[id]++;if(OrphanDistance(c)<a.Distance){a.Draws.Add(id);a.Outs+=4-known[id];}c[id]--;
+        }
+        return a;
+    }
+    static double Combinations(int n,int k){
+        if(k<0||k>n)return 0;
+        double ways=1;
+        for(int i=1;i<=Math.Min(k,n-k);i++)ways=ways*(n-i+1)/i;
+        return ways;
+    }
+    static double OrphanDrawChance(int[] hand,int[] known,int draws){
+        int pool=known.Sum(n=>Math.Max(0,4-n));draws=Math.Min(pool,Math.Max(0,draws));
+        if(draws<=OrphanDistance(hand))return 0;
+        var ways=new double[draws+1,2];ways[0,0]=1;int other=pool;
+        foreach(int id in Ends){
+            int live=Math.Max(0,4-known[id]);other-=live;
+            var next=new double[draws+1,2];
+            for(int used=0;used<=draws;used++)for(int pair=0;pair<=1;pair++)if(ways[used,pair]>0)
+                for(int take=hand[id]==0?1:0;take<=live&&used+take<=draws;take++){
+                    int hasPair=hand[id]+take>=2?1:pair;
+                    next[used+take,hasPair]+=ways[used,pair]*Combinations(live,take);
+                }
+            ways=next;
+        }
+        double wins=0;
+        for(int used=0;used<=draws;used++)wins+=ways[used,1]*Combinations(other,draws-used);
+        return Math.Min(1,wins/Combinations(pool,draws));
+    }
+    List<Choice> OrphanDiscards(Frame f){
+        var c=Tiles.Counts(f.Ids);var known=f.Known;var cuts=new List<Choice>();
+        var river=new HashSet<int>(f.Rivers.Concat(f.EarlierDiscards).Where(t=>t.Seat==0).Select(t=>Tiles.Base(t.Id)));
+        foreach(int tile in f.Ids.Distinct()){
+            int id=Tiles.Base(tile);c[id]--;var a=OrphanProgress(c,known);
+            bool added=river.Add(id);ClassifyWaits(f,c,known,a,river);if(added)river.Remove(id);
+            a.WinChance=OrphanDrawChance(c,known,f.EstimatedWall/4);
+            a.WinPoints=Payment(13,30,true,f.SeatWind==27);a.Expected=a.WinPoints*a.WinChance;
+            a.Index=Array.IndexOf(f.Ids,tile);a.Tile=tile;cuts.Add(a);c[id]++;
+        }
+        AssessDiscards(f,cuts);
+        return cuts.OrderBy(a=>a.Distance).ThenByDescending(a=>a.Adjusted).ThenByDescending(a=>a.Outs).ThenBy(a=>a.ExpectedLoss)
+            .ThenBy(a=>Outside(Tiles.Base(a.Tile))).ThenBy(a=>a.Tile>=34).ThenByDescending(a=>a.Index).ToList();
+    }
     public List<Choice> Rank(Frame f){return Rank(f,null);}
     internal List<Choice> Rank(Frame f,int? forecast){
+        if(PursueOrphans(f))return OrphanDiscards(f);
         var ordered=RankKnown(f.Ids,f.Known,false);
         Estimate(f,ordered,forecast);
         bool threat=f.Riichi.Skip(1).Any(r=>r);
@@ -187,7 +259,8 @@ public partial class Strategy {
         bool unthreatened=!threat&&ranked.All(c=>c.DealInChance==0);
         if(!unthreatened&&ranked[0].Adjusted>0){
             var first=ranked[0];
-            var close=ranked.Where(c=>c.Adjusted>=first.Adjusted*.99&&f.Bonus(c.Tile)<=f.Bonus(first.Tile));
+            var close=ranked.Where(c=>c.Adjusted>=first.Adjusted*(threat&&c.ExpectedLoss==0&&c.Distance<=first.Distance?.98:.99)&&
+                f.Bonus(c.Tile)<=f.Bonus(first.Tile));
             var safer=close.OrderBy(c=>c.ExpectedLoss).ThenBy(c=>f.Bonus(c.Tile)).First();
             ranked.Remove(safer);ranked.Insert(0,safer);
         }
@@ -228,8 +301,29 @@ public partial class Strategy {
                 ranked.Remove(best);ranked.Insert(0,best);
             }
         }
+        if(threat&&ranked[0].Distance>=2&&ranked[0].ExpectedLoss>0&&ranked[0].DrawTenpaiCredit==0){
+            // A small projected advantage at two shanten rarely justifies
+            // exposing a tile when a documented genbutsu keeps the same distance.
+            var first=ranked[0];
+            var safe=ranked.FirstOrDefault(a=>a.Distance<=first.Distance&&a.ExpectedLoss==0&&
+                first.Adjusted-a.Adjusted<=first.ExpectedLoss&&
+                Enumerable.Range(1,3).Where(seat=>f.Riichi[seat]).All(seat=>
+                    (f.PassedAfterRiichi[seat]&(1UL<<Tiles.Base(a.Tile)))!=0||
+                    f.Rivers.Concat(f.EarlierDiscards).Any(t=>t.Seat==seat&&Tiles.Base(t.Id)==Tiles.Base(a.Tile))));
+            if(safe!=null){ranked.Remove(safe);ranked.Insert(0,safe);}
+        }
         if(ranked[0].Distance>=2&&unthreatened&&f.OpponentGroups.Any(g=>g.Called>=0))
             KeepSafetyReserve(f,ranked);
+        var leader=ranked[0];
+        if(unthreatened&&leader.Distance==1&&leader.Adjusted>0&&leader.DrawTenpaiCredit==0){
+            // The forecast is approximate. Prefer visibly wider acceptance
+            // when the estimated return differs by at most two percent.
+            int live=leader.TenpaiDraws==null?leader.Outs:leader.TenpaiOuts;
+            var wider=ranked.Where(a=>a.Distance==1&&a.Adjusted>=leader.Adjusted*.98&&
+                (a.TenpaiDraws==null?a.Outs:a.TenpaiOuts)>=live+Math.Max(2,live/4))
+                .OrderByDescending(a=>a.TenpaiDraws==null?a.Outs:a.TenpaiOuts).FirstOrDefault();
+            if(wider!=null){ranked.Remove(wider);ranked.Insert(0,wider);}
+        }
         return ranked;
     }
     static void RankDefensiveAlternatives(Frame f,List<Choice> ranked){

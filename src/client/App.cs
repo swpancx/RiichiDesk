@@ -11,7 +11,7 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion(RiichiDesk.Release.Version)]
 
 namespace RiichiDesk {
-internal static class Release { public const string Version="1.1.0"; }
+internal static class Release { public const string Version="1.2.0"; }
 sealed class TableHint : Form {
     public TableHint(){
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
@@ -73,6 +73,13 @@ public class Desk : Form {
         Text="日麻手牌助手 v"+Release.Version;BackColor=Paper;ForeColor=Ink;Font=F(10);AutoScaleMode=AutoScaleMode.None;
         ClientSize=new Size(980,680);MinimumSize=new Size(940,675);StartPosition=FormStartPosition.CenterScreen;
         var title=new Label();LabelAt(title,Text,26,17,460,45,24,true);
+        var policyLabel=new Label();LabelAt(policyLabel,"九种九牌",640,32,80,28,11,true);
+        var policy=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};policy.SetBounds(726,30,184,29);
+        policy.Items.AddRange(new object[]{"按起手选择","优先流局","优先做国士无双"});policy.SelectedIndex=0;Controls.Add(policy);
+        policy.SelectedIndexChanged+=delegate{
+            strategy.OpeningPolicy=(OpeningPreference)policy.SelectedIndex;
+            if(current.Valid)ShowFrame(current,"九种九牌策略已更新",null);
+        };
         var subtitle=new Label();LabelAt(subtitle,"四人日麻  /  手牌与副露分析",29,64,510,26,11,false);subtitle.ForeColor=Muted;
         AddButton("导入截图",28,108,105,delegate{OpenFile();},true);
         AddButton("观察窗口",142,108,105,delegate{Arm(false);},false);
@@ -160,7 +167,7 @@ public class Desk : Form {
         if(running||!current.Valid||!current.Waiting)return;
         int id=pick.SelectedIndex;
         if(current.Known[Tiles.Base(id)]>=4){status.Text="已见四张同种牌，请选择其他摸牌。";return;}
-        var f=new Frame{ObservedWall=current.ObservedWall<0?-1:Math.Max(0,current.ObservedWall-1),SeatWind=current.SeatWind,RoundWind=current.RoundWind,Meld=current.Meld,Groups=current.Groups,Rivers=current.Rivers,PastRiver=current.PastRiver,
+        var f=new Frame{KokushiRoute=current.KokushiRoute,ObservedWall=current.ObservedWall<0?-1:Math.Max(0,current.ObservedWall-1),SeatWind=current.SeatWind,RoundWind=current.RoundWind,Meld=current.Meld,Groups=current.Groups,Rivers=current.Rivers,PastRiver=current.PastRiver,
             OpponentGroups=current.OpponentGroups,Riichi=current.Riichi,PassedAfterRiichi=current.PassedAfterRiichi,EarlierDiscards=current.EarlierDiscards,Indicators=current.Indicators,FlashDora=current.FlashDora,FullPanel=current.FullPanel};f.Row.AddRange(current.Row);f.Row.Add(new HandTile{Id=id,Margin=1});
         ShowFrame(f,"模拟摸牌  ·  摸入"+Tiles.Name(id),null);
         status.Text="模拟结果。点击「载入示例」或「导入截图」可重新选择摸牌。";
@@ -180,22 +187,25 @@ public class Desk : Form {
             detail.Text=f.Row.Count==0?"请使用能看清底部整排手牌的完整窗口或截图。":"请检查手牌和右下角的各组副露是否清晰。";
         }else{
             int[] c=Tiles.Counts(f.Ids);int n=strategy.Shanten(c,f.Open);
-            if(f.Waiting){
-                var a=strategy.Evaluate13(c,f.Known,f.Open);headline.Text=Distance(n)+"   ·   等待摸牌";
-                detail.Text=a.Draws.Count+" 种有效进张，理论最多 "+a.Outs+" 枚。";
+            if(Strategy.NineTerminalsOpening(f)&&!strategy.PursueOrphans(f)&&n>=0){
+                headline.Text="九种九牌 · 建议流局";detail.Text="首巡有至少九种不同的幺九牌，等待流局按钮。";
+            }else if(f.Waiting){
+                var a=strategy.EvaluateWaiting(f);headline.Text=Distance(n)+"   ·   等待摸牌";
+                detail.Text=Acceptance(a);
                 if(!f.Closed){a.YakuDistance=strategy.OpenYakuDistance(f,c,f.Known);detail.Text+=YakuNote(a);}
                 AddRow("待摸牌",a);
-            }else if(n==-1){
+            }else if(n==-1&&(strategy.ScoringDraw(f)||f.Buttons.Any(h=>h.Kind==Command.Tsumo))){
                 headline.Text="手牌已成和牌形";detail.Text="自动模式优先选择客户端显示的和牌按钮。";
             }else if(f.Riichi[0]){
                 headline.Text="自己已立直";detail.Text="等待自摸或荣和。普通摸牌只可摸切。";
             }else{
-                choices=strategy.Rank(f);var best=choices[0];headline.Text="建议切 "+Tiles.Name(best.Tile);
-                detail.Text="切后"+Distance(best.Distance)+"，"+best.Draws.Count+" 种进张，理论最多 "+best.Outs+" 枚。";
+                choices=strategy.Rank(f);var best=choices[0];headline.Text=(strategy.PursueOrphans(f)?"国士无双 · 建议切 ":"建议切 ")+Tiles.Name(best.Tile);
+                detail.Text="切后"+Distance(best.Distance)+"，"+Acceptance(best);
                 if(choices.Any(a=>a.ExpectedLoss>0)||f.Riichi.Skip(1).Any(r=>r))detail.Text+=" 这张牌对立直或明显副露威胁的放铳估损约 "+best.ExpectedLoss.ToString("F0")+" 点。";
+                else if(strategy.PursueOrphans(f))detail.Text+=" 国士按余牌估算自摸机会，假设打到流局前。";
                 else detail.Text+=" 进攻估值按预计和率和打点计算。";
                 if(best.NextOuts>0)detail.Text+=" 进到一向听后平均约 "+best.NextOuts.ToString("F1")+" 枚进张。";
-                if(best.KeepsSafeTile)detail.Text="切后"+Distance(best.Distance)+"，有效进张 "+best.Outs+" 枚。进攻估值接近，保留副露对手打过的安全牌。";
+                if(best.KeepsSafeTile)detail.Text="切后"+Distance(best.Distance)+"，"+Acceptance(best)+" 保留副露对手打过的安全牌。";
                 if(best.PreferDama)detail.Text+=" 建议默听，估计最低荣和 "+best.MinimumDamaRon+" 点。";
                 if(best.DrawTenpaiCredit>0)detail.Text+=" 余牌 "+f.EstimatedWall+" 张。已计入流局听牌收益，估值 "+best.DrawTenpaiCredit+" 点。";
                 detail.Text+=YakuNote(best);
@@ -204,16 +214,24 @@ public class Desk : Form {
         }
         PaintTiles(f,b,choices.Count>0?choices[0].Index:-1);
     }
+    static string Acceptance(Choice a){
+        if(a.TenpaiDraws!=null)return "可进有役听牌 "+a.TenpaiDraws.Count+" 种，按可见牌最多 "+a.TenpaiOuts+" 枚。";
+        if(a.Distance!=0)return a.Draws.Count+" 种进张，按可见牌最多 "+a.Outs+" 枚。";
+        return "通常可和 "+a.WinningDraws.Count()+" 种，按可见牌最多 "+a.WinningOuts+" 枚。"+
+            "荣和 "+WaitNames(a.RonDraws)+"，自摸 "+WaitNames(a.TsumoDraws)+"。";
+    }
+    static string WaitNames(IEnumerable<int> ids){return ids.Any()?Names(ids):"无";}
     static string YakuNote(Choice a){
+        if(a.Distance==0&&a.WinningOuts>0||a.TenpaiOuts>0)return "";
         if(a.YakuDistance>=13)return " 目前未找到常见副露役的和牌路线。";
         return a.YakuDistance>a.Distance?" 按常见副露役估算，有役路线仍为 "+a.YakuDistance+" 向听。":"";
     }
     void AddRow(string first,Choice a){
         bool estimate=first!="待摸牌";
-        var row=new ListViewItem(new[]{first,Distance(a.Distance),a.Outs+" 枚",estimate?a.WinChance.ToString("P1"):"—",
+        var row=new ListViewItem(new[]{first,Distance(a.Distance),(a.Distance==0?a.WinningOuts:a.TenpaiDraws!=null?a.TenpaiOuts:a.Outs)+" 枚",estimate?a.WinChance.ToString("P1"):"—",
             estimate&&a.WinChance>0?a.WinPoints.ToString("F0"):"—",estimate?a.Expected.ToString("F0"):"—",
-            estimate&&(choices.Any(c=>c.ExpectedLoss>0)||current.Riichi.Skip(1).Any(r=>r))?a.ExpectedLoss.ToString("F0"):"—",estimate?a.Adjusted.ToString("F0"):"—",Names(a.Draws)});
-        row.ToolTipText=Names(a.Draws)+YakuNote(a);
+            estimate&&(choices.Any(c=>c.ExpectedLoss>0)||current.Riichi.Skip(1).Any(r=>r))?a.ExpectedLoss.ToString("F0"):"—",estimate?a.Adjusted.ToString("F0"):"—",Names(a.Distance==0?a.WinningDraws:a.TenpaiDraws??a.Draws)});
+        row.ToolTipText=(a.Distance==0?Acceptance(a)+" 流局听牌形 "+WaitNames(a.Draws):a.TenpaiDraws!=null?Acceptance(a)+Names(a.TenpaiDraws):Names(a.Draws))+YakuNote(a);
         if(estimate&&(a.ExpectedLoss>0||current.Riichi.Skip(1).Any(r=>r)))row.ToolTipText+="　本切估计放铳率 "+a.DealInChance.ToString("P1");
         if(a.FirstWinCredit>0)row.ToolTipText+="　抢先和牌可少付对手自摸，估值 +"+a.FirstWinCredit.ToString("F0")+" 点";
         if(a.DeclarationCost>0)row.ToolTipText+="　追立时的立直棒及后续摸切估损 "+a.DeclarationCost.ToString("F0")+" 点";
@@ -272,7 +290,7 @@ public class Desk : Form {
         if(m.Msg==0x312 && m.WParam.ToInt32()==1){Stop("F8 已停止监控和自动切牌。");return;}base.WndProc(ref m);
     }
     Frame ReadTable(Bitmap b){
-        var f=vision.Read(b);f.Buttons=buttonReader.Read(b,out f.PossiblePrompt);return f;
+        var f=vision.Read(b);f.Buttons=buttonReader.Read(b,out f.PossiblePrompt,f);return f;
     }
     public static string DescribeOffer(Frame f,Move move,TablePilot pilot){
         if(f.Replay)return "";
@@ -305,9 +323,9 @@ public class Desk : Form {
                 }
                 string origin=automatic?"自动打本场":"观察窗口";
                 if(f.Buttons.Any(h=>h.Kind==Command.Ended)){Stop("雀魂提示之前的对局已结束。");return;}
+                pilot.Observe(f);
                 if(!result&&(f.Replay!=current.Replay||(f.Valid?f.AnalysisKey!=lastKey:changed)))ShowFrame(f,origin,b);
                 if(f.Replay&&automatic){Stop("检测到牌谱回放，自动切牌已停止。");return;}
-                pilot.Observe(f);
                 var move=pilot.Plan(b,vision,f);
                 string prompt=DescribeOffer(f,move,pilot);tip.Display(bounds,prompt);
                 if(prompt!="")recentOffer=prompt;

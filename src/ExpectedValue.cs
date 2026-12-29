@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -23,11 +23,12 @@ public partial class Strategy {
     // Find valid meld decompositions so e.g. three identical tiles used by
     // sequences aren't scored as a triplet. Choose the highest supported value.
     static void ScoreSets(int[] c,int[] seq,int sets,int concealedTriplets,int fu,int pair,int last,int waitFu,
-                          int baseHan,int bonus,bool closed,bool tsumo,Frame f,int outsideHan,ref int best){
+                          int baseHan,int bonus,bool closed,bool tsumo,Frame f,int outsideHan,int triplets,ref int best){
         int i=Array.FindIndex(c,n=>n>0);
         if(i<0){
             if(waitFu<0)return; // the winning tile must belong to one concealed group or the pair
             int han=baseHan+(sets==4?2:0)+(concealedTriplets>=3?2:0);
+            if((triplets&(triplets>>9)&(triplets>>18))!=0)han+=2;
             if(sets<4)han+=outsideHan;
             for(int k=0;k<7;k++)if(seq[k]>0&&seq[9+k]>0&&seq[18+k]>0){han+=closed?2:1;break;}
             for(int k=0;k<27;k+=9)if(seq[k]>0&&seq[k+3]>0&&seq[k+6]>0){han+=closed?2:1;break;}
@@ -40,19 +41,20 @@ public partial class Strategy {
         }
         if(c[i]>=3){
             c[i]-=3;
+            int withTriplet=i<27?triplets|(1<<i):triplets;
             int tripletFu=Outside(i)?4:2,han=baseHan+f.HonorHan(i),outside=Outside(i)?outsideHan:0;
-            ScoreSets(c,seq,sets+1,concealedTriplets+1,fu+2*tripletFu,pair,last,waitFu,han,bonus,closed,tsumo,f,outside,ref best);
+            ScoreSets(c,seq,sets+1,concealedTriplets+1,fu+2*tripletFu,pair,last,waitFu,han,bonus,closed,tsumo,f,outside,withTriplet,ref best);
             if(i==last&&waitFu<0)
-                ScoreSets(c,seq,sets+1,concealedTriplets+(tsumo?1:0),fu+tripletFu*(tsumo?2:1),pair,last,0,han,bonus,closed,tsumo,f,outside,ref best);
+                ScoreSets(c,seq,sets+1,concealedTriplets+(tsumo?1:0),fu+tripletFu*(tsumo?2:1),pair,last,0,han,bonus,closed,tsumo,f,outside,withTriplet,ref best);
             c[i]+=3;
         }
         if(i<27&&i%9<=6&&c[i+1]>0&&c[i+2]>0){
             c[i]--;c[i+1]--;c[i+2]--;seq[i]++;
             int outside=i%9==0||i%9==6?outsideHan:0;
-            ScoreSets(c,seq,sets,concealedTriplets,fu,pair,last,waitFu,baseHan,bonus,closed,tsumo,f,outside,ref best);
+            ScoreSets(c,seq,sets,concealedTriplets,fu,pair,last,waitFu,baseHan,bonus,closed,tsumo,f,outside,triplets,ref best);
             if(waitFu<0&&last>=i&&last<=i+2){
                 bool narrow=last==i+1||i%9==0&&last==i+2||i%9==6&&last==i;
-                ScoreSets(c,seq,sets,concealedTriplets,fu,pair,last,narrow?2:0,baseHan,bonus,closed,tsumo,f,outside,ref best);
+                ScoreSets(c,seq,sets,concealedTriplets,fu,pair,last,narrow?2:0,baseHan,bonus,closed,tsumo,f,outside,triplets,ref best);
             }
             c[i]++;c[i+1]++;c[i+2]++;seq[i]--;
         }
@@ -66,14 +68,15 @@ public partial class Strategy {
         int bonus=red;
         for(int i=0;i<34;i++)if(all[i]>0)bonus+=all[i]*f.Bonus(i);
         int best=closed&&c.Count(n=>n==2)==7?Payment(yaku+2+bonus,25,tsumo,f.SeatWind==27):0;
-        int sets=0,concealed=0,fu=20;var seq=new int[27];
+        int sets=0,concealed=0,fu=20,triplets=0;var seq=new int[27];
         foreach(var group in f.Groups){
             int id=Tiles.Base(group.Ids[0]);
             if(group.Ids.Any(v=>Tiles.Base(v)!=id)){seq[group.Ids.Min(v=>Tiles.Base(v))]++;continue;}
-            sets++;yaku+=f.HonorHan(id);
+            sets++;yaku+=f.HonorHan(id);if(id<27)triplets|=1<<id;
             if(group.Called<0)concealed++;
             fu+=(Outside(id)?4:2)*(group.Ids.Length==4?4:1)*(group.Called<0?2:1);
         }
+        if(f.Groups.Count(g=>g.Ids.Length==4)>=3)yaku+=2;
         int outsideHan=0;
         if(f.Groups.All(g=>g.Ids.Any(id=>Outside(Tiles.Base(id)))))
             outsideHan=(all.Skip(27).Any(n=>n>0)?1:2)+(closed?1:0);
@@ -81,11 +84,60 @@ public partial class Strategy {
             c[i]-=2;
             // The yaku gate is checked independently before adding bonus han.
             int outside=Outside(i)?outsideHan:0;
-            ScoreSets(c,seq,sets,concealed,fu,i,last,-1,yaku,bonus,closed,tsumo,f,outside,ref best);
-            if(i==last)ScoreSets(c,seq,sets,concealed,fu,i,last,2,yaku,bonus,closed,tsumo,f,outside,ref best);
+            ScoreSets(c,seq,sets,concealed,fu,i,last,-1,yaku,bonus,closed,tsumo,f,outside,triplets,ref best);
+            if(i==last)ScoreSets(c,seq,sets,concealed,fu,i,last,2,yaku,bonus,closed,tsumo,f,outside,triplets,ref best);
             c[i]+=2;
         }
         return best;
+    }
+    void ClassifyWaits(Frame f,int[] c,int[] known,Choice waits,HashSet<int> discarded){
+        if(waits.Distance!=0)return;
+        bool furiten=Furiten(c,known,f.Open,waits,discarded);
+        foreach(int id in waits.Draws){
+            c[id]++;
+            bool ron=!furiten&&WinValue(f,c,id,0,false,false,f.Riichi[0])>0;
+            bool tsumo=WinValue(f,c,id,0,true,false,f.Riichi[0])>0;
+            c[id]--;
+            if(ron)waits.RonDraws.Add(id);
+            if(tsumo)waits.TsumoDraws.Add(id);
+            if(ron||tsumo)waits.WinningOuts+=Math.Max(0,4-known[id]);
+        }
+    }
+    // After a draw that reduces shanten, check that at least one legal discard
+    // leaves a live scoring wait. Keiten remains available for draw settlement.
+    void ClassifyOpenAdvances(Frame f,int[] c,int[] known,Choice a){
+        if(f.Closed||a.Distance!=1)return;
+        a.TenpaiDraws=new List<int>();
+        foreach(int draw in a.Draws){
+            int live=4-known[draw];c[draw]++;known[draw]++;
+            bool scores=false;
+            for(int cut=0;cut<34&&!scores;cut++)if(c[cut]>0){
+                c[cut]--;
+                if(Shanten(c,f.Open)==0){
+                    // For an open hand, an ordinary legal ron shape can also
+                    // score on tsumo. Furiten affects only the ron side.
+                    foreach(int winning in Evaluate13(c,known,f.Open).Draws){
+                        c[winning]++;scores=WinValue(f,c,winning,0,true,false,false)>0;c[winning]--;
+                        if(scores)break;
+                    }
+                }
+                c[cut]++;
+            }
+            known[draw]--;c[draw]--;
+            if(scores){a.TenpaiDraws.Add(draw);a.TenpaiOuts+=live;}
+        }
+    }
+    public Choice EvaluateWaiting(Frame f){
+        var c=Tiles.Counts(f.Ids);var known=f.Known;var waits=PursueOrphans(f)?OrphanProgress(c,known):Evaluate13(c,known,f.Open);
+        var cuts=f.Rivers.Concat(f.EarlierDiscards).Where(t=>t.Seat==0).Select(t=>Tiles.Base(t.Id));
+        var river=new HashSet<int>(cuts);
+        ClassifyWaits(f,c,known,waits,river);
+        ClassifyOpenAdvances(f,c,known,waits);
+        return waits;
+    }
+    public bool ScoringDraw(Frame f){
+        if(!f.Valid||f.Waiting)return false;
+        return WinValue(f,Tiles.Counts(f.Ids),Tiles.Base(f.Ids.Last()),0,true,false,f.Riichi[0])>0;
     }
     static bool KeepDama(Frame f,Choice waits){
         int mangan=f.SeatWind==27?12000:8000;
@@ -317,7 +369,9 @@ public partial class Strategy {
             if(pon.Chance>0){callRate+=2*weight;callSum.Add(pon,2*weight);}
             if(previous.Chance>0){callRate+=weight;callSum.Add(previous,weight);}
         }
-        foreach(int draw in a.Draws){
+        var advances=a.TenpaiDraws??a.Draws;
+        int outs=a.TenpaiDraws==null?a.Outs:a.TenpaiOuts;
+        foreach(int draw in advances){
             int copies=4-known[draw];known[draw]++;c[draw]++;
             var best=new Return[turns];
             for(int cut=0;cut<34;cut++)if(c[cut]>0&&cut!=draw){
@@ -342,7 +396,7 @@ public partial class Strategy {
                 for(int left=h-1;left>0;left--){
                     if(h==turns)result.Add(best[left],weight);
                     if(horizons!=null)horizons[h].Add(best[left],weight);
-                    weight*=(1-callRate)*(1-(double)a.Outs/pool);
+                    weight*=(1-callRate)*(1-(double)outs/pool);
                 }
             }
         }
@@ -355,7 +409,7 @@ public partial class Strategy {
                     var continuation=RepeatCycle(cycle,left);
                     if(h==turns)result.Add(continuation,weight);
                     if(horizons!=null)horizons[h].Add(continuation,weight);
-                    weight*=(1-callRate)*(1-(double)a.Outs/pool);
+                    weight*=(1-callRate)*(1-(double)outs/pool);
                 }
             }
         }
@@ -727,6 +781,8 @@ public partial class Strategy {
         int turns=lastDiscard?0:forecast??ForecastTurns(f,nearest);
         foreach(var a in choices){
             int cut=Tiles.Base(a.Tile);c[cut]--;bool added=discarded.Add(cut);
+            ClassifyWaits(f,c,known,a,discarded);
+            ClassifyOpenAdvances(f,c,known,a);
             int red=f.Ids.Concat(f.Meld).Count(i=>i>=34)-(a.Tile>=34?1:0);
             if(a.Distance==nearest&&(nearest==2&&turns>2||DeepForecast(f,nearest,turns)))
                 a.UpgradeOuts=UpgradeAfterMiss(f,c,known,a,pool,ConcealedReds(f,a.Tile));

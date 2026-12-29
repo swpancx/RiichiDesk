@@ -289,11 +289,14 @@ public partial class Vision {
                 var rot=orientations[seat];
                 if(sideways)rot=(RotateFlipType)(((int)rot+1)%4);
                 var tile=SurfaceTile(p,surface,rot);
-                if(side&&(!tile.Accepted||tile.Id<9&&tile.Error>.035)){
+                if(side&&(!tile.Accepted||tile.Error>.035)){
                     using(var flat=FlatFace(p,surface,rot))
                     using(var normal=new Bitmap(flat,48,64)){
                         var candidate=Match(normal,new Rectangle(Point.Empty,normal.Size),true,true,H,false,true);
-                        if(candidate.Accepted&&candidate.Error<.12&&(!tile.Accepted||candidate.Error+.025<tile.Error)&&(candidate.Id==1||candidate.Id==3))tile=candidate;
+                        bool familiar=candidate.Id==1||candidate.Id==3;
+                        bool additional=candidate.Id==4||candidate.Id==7;
+                        if(candidate.Accepted&&(familiar&&candidate.Error<.12||additional&&candidate.Error<.075)&&
+                           (!tile.Accepted||candidate.Error+.025<tile.Error))tile=candidate;
                     }
                 }
                 if(sideways&&!tile.Accepted)tile=SurfaceTile(p,surface,(RotateFlipType)(((int)rot+2)%4));
@@ -360,6 +363,34 @@ public partial class Vision {
         }
         return counts[0]>=6&&counts[1]+counts[2]>=12&&counts[3]>=6&&counts[4]>=7;
     }
+    static bool ScrollDeposit(Rectangle view,Pixels p,int seat){
+        // Two black-and-white scroll ends surround a peach coloured centre.
+        double[] cx={.50,.428,.50,.575},cy={.48,.39,.31,.39};
+        int unit=Math.Max(1,(int)Math.Round(view.Width/680.0));
+        int midX=view.Left+(int)(cx[seat]*view.Width),midY=view.Top+(int)(cy[seat]*view.Height);
+        for(int dy=-7;dy<=7;dy+=2)for(int dx=-4;dx<=4;dx+=2){
+            int x=midX+unit*dx,y=midY+unit*dy,skin=0;
+            for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+                int k=(y+j*unit)*p.Stride+3*(x+i*unit);
+                int b=p.Data[k],g=p.Data[k+1],r=p.Data[k+2];
+                if(r>155&&g>96&&r-g>25&&r-g<93&&g-b>=4&&g-b<56)skin++;
+            }
+            if(skin<6)continue;
+            bool both=true;
+            foreach(int end in new[]{-1,1}){
+                int ink=0,paper=0;
+                for(int j=5;j<=10;j++)for(int i=-5;i<=5;i++){
+                    int k=(y+end*j*unit)*p.Stride+3*(x+i*unit);
+                    int b=p.Data[k],g=p.Data[k+1],r=p.Data[k+2];
+                    if(Math.Min(r,Math.Min(g,b))>157&&Math.Max(r,Math.Max(g,b))-Math.Min(r,Math.Min(g,b))<35)paper++;
+                    if(Math.Max(r,Math.Max(g,b))<59)ink++;
+                }
+                if(ink<4||paper<15){both=false;break;}
+            }
+            if(both)return true;
+        }
+        return false;
+    }
     static bool ColoredStick(Rectangle view,Pixels p,int seat){
         double[] cx={.498,.428,.498,.569},cy={.477,.400,.314,.402};
         bool vertical=seat%2==1;
@@ -420,6 +451,20 @@ public partial class Vision {
         Enumerable.Range(0,10).Count(bit=>(mask&(1<<bit))!=0)).ToArray();
     static int ReadWall(Rectangle view,Pixels p){
         var area=Area(view,.466,.399,.066,.033);
+        int original=ReadWallArea(view,p,area);
+        if(original>=0)return original;
+        // Window borders and cropped title bars can shift the intact digits.
+        // Accept only a complete pair, agreed on by two neighboring offsets.
+        int previous=-1;
+        foreach(int step in new[]{-3,-2,-1,0,1,2,3}){
+            var probe=area;probe.Offset(0,step*Math.Max(1,view.Height/240));
+            int candidate=ReadWallArea(view,p,probe);
+            if(candidate>=0&&candidate==previous)return candidate;
+            previous=candidate;
+        }
+        return -1;
+    }
+    static int ReadWallArea(Rectangle view,Pixels p,Rectangle area){
         var glyphs=new List<Rectangle>();
         int left=-1,top=area.Bottom,bottom=area.Top;
         for(int x=area.Left;x<=area.Right;x++){
@@ -704,6 +749,15 @@ public partial class Vision {
                     bool agreed=value.Id==other.Id&&Math.Min(value.Error,other.Error)<.32&&Math.Max(value.Margin,other.Margin)>.075;
                     if(other.Error<value.Error)value=other;
                     weakSide=agreed&&!value.Accepted&&(value.Error>.255||value.Margin<.065);
+                }
+                if(!horizontal&&!value.Accepted&&count==3&&side==tiles[0]&&tile!=tiles[0]&&value.Error<.14){
+                    // The two other faces must be confident, including the called face.
+                    var neighbor=tiles.First(t=>t!=tile&&t!=side);
+                    var other=SurfaceTile(p,neighbor,RotateFlipType.RotateNoneFlipNone,true);
+                    var rotated=SurfaceTile(p,side,RotateFlipType.Rotate90FlipNone,true);
+                    if(rotated.Accepted&&other.Accepted&&UniqueChiTile(value,rotated,other)==value.Id){
+                        ids.Add(value.Id);supported++;continue;
+                    }
                 }
                 if(value.Accepted)strong++;
                 else if((!horizontal||!weakSide)&&(value.Error>.255||value.Margin<.065))break;

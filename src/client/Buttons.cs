@@ -7,13 +7,13 @@ using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace RiichiDesk {
-public enum Command { Ron, Tsumo, Riichi, Kan, Pon, Chi, Pass, Round, Finish, Pair, Discard, Resume, Ended }
+public enum Command { Ron, Tsumo, Riichi, Kan, Pon, Chi, Abort, Pass, Round, Finish, Pair, Discard, Resume, Ended }
 public class Hit {
     public Command Kind;
     public Rectangle Area;
     public double Error;public bool ContrastRecovered;
     public string Key {get{return Kind+"@"+(Area.X+Area.Width/2)/8+","+(Area.Y+Area.Height/2)/8;}}
-    public static string Name(Command c){return new[]{"和","自摸","立直","杠","碰","吃","跳过","局间确认","终局确认","选择组合","切牌","我回了","之前的对局已结束"}[(int)c];}
+    public static string Name(Command c){return new[]{"和","自摸","立直","杠","碰","吃","九种九牌流局","跳过","局间确认","终局确认","选择组合","切牌","我回了","之前的对局已结束"}[(int)c];}
 }
 public class ButtonReader {
     const int W=640,H=360;
@@ -50,6 +50,9 @@ public class ButtonReader {
                 AddPattern(atlas,new Rectangle(0,i*130,widths[i],heights[i]),kinds[i],region,scale,result,false,i);
             }
         }
+        using(var abort=Vision.Asset("abort-button.png"))
+            foreach(double scale in new[]{.80,.90,1.0,1.07,1.16,1.25})
+                AddPattern(abort,new Rectangle(Point.Empty,abort.Size),Command.Abort,new Rectangle(60,180,565,128),scale,false,false,44);
         int[] gw={108,170,97,132,98,151,160,169,101,102,159,158},gh={89,85,79,79,75,83,73,96,78,78,78,78};
         var actions=new[]{Command.Chi,Command.Pass,Command.Pon,Command.Riichi,Command.Pon,Command.Riichi,Command.Pass,Command.Tsumo,Command.Kan,Command.Pon,Command.Pass,Command.Pass};
         using(var glyphs=Vision.Asset("prompt-atlas.png"))for(int i=0;i<actions.Length;i++)
@@ -231,7 +234,8 @@ public class ButtonReader {
         }
     }
     public List<Hit> Read(Bitmap b){bool possible;return Read(b,out possible);}
-    public List<Hit> Read(Bitmap b,out bool possible){
+    public List<Hit> Read(Bitmap b,out bool possible){return Read(b,out possible,null);}
+    public List<Hit> Read(Bitmap b,out bool possible,Frame context){
         var view=Viewport(b.Size);var seen=new Dictionary<Command,Hit>();
         byte[] data=new byte[W*H*3];
         using(var thumb=new Bitmap(W,H,PixelFormat.Format24bppRgb))
@@ -242,7 +246,9 @@ public class ButtonReader {
             try{Marshal.Copy(l.Scan0,data,0,data.Length);}finally{thumb.UnlockBits(l);}
         }
         bool countdown=HasCountdown(data);possible=false;
+        bool opening=context!=null&&Strategy.NineTerminalsOpening(context);
         foreach(var p in patterns){
+            if(p.Kind==Command.Abort&&!opening)continue;
             bool result=p.Kind==Command.Round||p.Kind==Command.Finish;
             var region=p.Region;
             double best=1000;int bx=0,by=0;
