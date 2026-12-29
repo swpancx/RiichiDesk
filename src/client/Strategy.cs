@@ -30,6 +30,7 @@ public class Choice {
     public double FollowUpLoss;
     public double ExchangeGain;
     public string Reason;
+    internal bool BreaksAnchor;
     internal bool HasCallableRoute,PairForecast;
     public bool PreferDama;
     public int MinimumDamaRon,DrawTenpaiCredit;
@@ -344,7 +345,86 @@ public partial class Strategy {
         }
         if(unthreatened&&f.Closed)CompareBackupShapes(f,ranked);
         if(unthreatened)CompareSurplus(f,ranked);
+        if(unthreatened&&f.EstimatedWall>=24&&ranked[0].Distance>=2){
+            if(!f.Closed)ProtectScoringPair(f,ranked);
+            else KeepConnectedPairs(f,ranked);
+        }
         return ranked;
+    }
+    // The ordinary shanten can stay unchanged after throwing a dragon.
+    // Measure the cost of completing *this* scoring triplet and the other
+    // blocks, instead of treating a potential new pair as an existing one.
+    void ProtectScoringPair(Frame f,List<Choice> cuts){
+        int[] c=Tiles.Counts(f.Ids),known=f.Known;
+        if(EstablishedOpenYaku(f,c))return;
+        var pairs=Enumerable.Range(27,7).Where(i=>c[i]==2&&known[i]<4&&f.HonorHan(i)>0).ToList();
+        if(pairs.Count!=1)return;
+        int anchor=pairs[0];
+        var split=cuts.FirstOrDefault(a=>a.Tile==anchor);
+        if(split==null||split.Distance<2)return;
+        var options=new List<Choice>();
+        c[anchor]=0;
+        foreach(var keep in cuts){
+            int t=Tiles.Base(keep.Tile);
+            if(t==anchor||keep.Distance>split.Distance||f.Bonus(keep.Tile)>f.Bonus(anchor))continue;
+            c[t]--;
+            int toScore=1+StandardShanten(c,f.Open+1);
+            c[t]++;
+            if(toScore>split.YakuDistance||keep.YakuDistance>split.YakuDistance)continue;
+            // A genuinely faster competing yaku or a substantial return
+            // advantage can justify releasing the pair.
+            if(keep.Adjusted+Math.Max(4,.15*split.Adjusted)<split.Adjusted&&
+                toScore>=split.YakuDistance)continue;
+            options.Add(keep);
+        }
+        if(options.Count==0)return;
+        split.BreaksAnchor=true;
+        split.Reason="拆掉手中唯一还能碰成役的对子";
+        if(cuts[0]==split)Promote(cuts,options[0],"");
+        // The short forecast can price a floating dora at zero before it
+        // joins a block. Do not discard it in an otherwise equivalent line.
+        var lead=cuts[0];
+        if(f.Bonus(lead.Tile)>0){
+            var spare=options.Where(a=>a.Distance<=lead.Distance&&a.YakuDistance<=lead.YakuDistance&&
+                a.Outs>=lead.Outs&&a.Adjusted>=.98*lead.Adjusted&&f.Bonus(a.Tile)<f.Bonus(lead.Tile))
+                .OrderByDescending(a=>a.Adjusted).ThenBy(a=>SpareTilePotential(f,Tiles.Base(a.Tile),c,known)).FirstOrDefault();
+            Promote(cuts,spare,"进张相近，保留宝牌");
+        }
+        string note="保留"+Tiles.Name(anchor)+"对子，尚有"+(4-known[anchor])+"张未见，可碰成役";
+        cuts[0].Reason=string.IsNullOrEmpty(cuts[0].Reason)?note:cuts[0].Reason+"。"+note;
+    }
+    static void KeepConnectedPairs(Frame f,List<Choice> cuts){
+        var lead=cuts[0];int first=Tiles.Base(lead.Tile);
+        if(first>=27)return;
+        var c=Tiles.Counts(f.Ids);var known=f.Known;
+        if(lead.Distance>=3&&f.EstimatedWall>=36&&!Outside(first)&&Lone(first,c)&&
+            f.OpponentGroups.Count==0&&c.Count(n=>n>=2)>=2){
+            var wind=cuts.FirstOrDefault(a=>a.Tile>=27&&a.Tile<=30&&c[a.Tile]==1&&
+                f.HonorHan(a.Tile)==0&&f.Bonus(a.Tile)==0&&a.Outs>=lead.Outs&&
+                a.Distance==lead.Distance&&a.Adjusted>=lead.Adjusted);
+            Promote(cuts,wind,"进张和估值不减，先打客风，保留能连成两面的数牌");
+            return;
+        }
+        if(lead.Distance!=2||!lead.PairForecast)return;
+        if(c[first]!=1||c.Count(x=>x>=2)!=4||ShapeLost(first,c,known)==0)return;
+        // Four pairs need not commit to chiitoitsu. Preserve a live sequence
+        // connection when the alternative singleton costs at most one draw.
+        var spare=cuts.FirstOrDefault(a=>a.Tile>=27&&a.Tile<=33&&c[a.Tile]==1&&
+            f.Bonus(a.Tile)==0&&a.Distance==lead.Distance&&a.Outs+1>=lead.Outs&&a.Adjusted>=.80*lead.Adjusted);
+        Promote(cuts,spare,"四对仍可走普通手，先打孤张字牌，保留搭子");
+        if(spare==null&&TwoSidedConnection(first,c,known)){
+            var weak=cuts.FirstOrDefault(a=>a.Tile<27&&c[a.Tile]==1&&!TwoSidedConnection(a.Tile,c,known)&&
+                ShapeLost(a.Tile,c,known)<ShapeLost(first,c,known)&&f.Bonus(a.Tile)==0&&
+                a.Distance==lead.Distance&&a.Outs+1>=lead.Outs&&a.Adjusted>=.78*lead.Adjusted);
+            Promote(cuts,weak,"七对进张相近，兼顾普通手，保留活两面");
+        }
+    }
+    static bool TwoSidedConnection(int t,int[] c,int[] known){
+        foreach(int s in new[]{-1,1}){
+            int lo=Math.Min(t,t+s);
+            if(lo>=0&&lo%9>=1&&lo%9<=6&&c[t+s]>0&&known[lo-1]<4&&known[lo+2]<4)return true;
+        }
+        return false;
     }
     static Choice ReserveAgainstSingleCall(Frame f,List<Choice> tied,Choice best,int[] hand,int[] known){
         // Only price reserve safety before the open-threat window. Once
@@ -382,7 +462,9 @@ public partial class Strategy {
     static void CompareSurplus(Frame f,List<Choice> cuts){
         var lead=cuts[0];if(lead.Adjusted<=0||f.EstimatedWall<32)return;
         var c=Tiles.Counts(f.Ids);var known=f.Known;int first=Tiles.Base(lead.Tile);
-        if(f.Closed&&lead.Distance>=4&&f.EstimatedWall>=52&&first>=27&&f.HonorHan(first)>0&&known[first]<=2&&Lone(first,c)){
+        bool multiPair=c.Count(n=>n>=2)>=2;
+        if(f.Closed&&(lead.Distance>=4||lead.Distance==3&&multiPair)&&f.EstimatedWall>=52&&
+           (first>=27&&f.HonorHan(first)>0&&known[first]<=2||lead.Distance==3&&multiPair&&first<27&&Outside(first))&&Lone(first,c)){
             // At four shanten the later draws use generic rates. Improving
             // to a weak edge block is not equivalent to pairing a live yaku.
             var close=cuts.Where(x=>x.Distance==lead.Distance&&x.Adjusted>=.82*lead.Adjusted&&
@@ -394,6 +476,7 @@ public partial class Strategy {
                 int t=Tiles.Base(x.Tile),live=Math.Max(0,4-known[t]);
                 // A singleton yaku needs TWO remaining copies to form a triplet.
                 if(t>=27)return live+.5*live*(live-1)*f.HonorHan(t)+
+                    (multiPair&&live>=2&&t==f.SeatWind?1:0)+
                     (live>=2&&honors+suits.Max()>=9?1:0);
                 double width=0;
                 for(int d=-2;d<=2;d++){
@@ -452,7 +535,7 @@ public partial class Strategy {
         for(int i=0;i<ranked.Count;i++)if(close.Contains(ranked[i]))ranked[i]=options[next++];
     }
     static void RankDefensiveAlternatives(Frame f,List<Choice> ranked){
-        if(f.EstimatedWall<4)return;
+        if(f.EstimatedWall<4&&ranked.Any(c=>c.Distance==0))return;
         var copies=f.Ids.ToLookup(id=>id);var known=f.Known;
         // In a full fold with no safe tile, passing the first copy against
         // locked riichi hands creates safe exits for the remaining copies.
@@ -482,11 +565,11 @@ public partial class Strategy {
                 // Account for a second open threat now, or the chance of a
                 // new declaration before we need our next safe discard.
                 if(sets>=2)scores[cut]-=.05*sets*loss[cut];
-                if(sets==0&&cut.ExpectedLoss==0&&cut.Distance>=2){
+                if(sets==0&&(cut.ExpectedLoss==0&&cut.Distance>=2||f.EstimatedWall<4)){
                     double late=Math.Max(0,Math.Min(1,(36-f.EstimatedWall)/24.0));
                     scores[cut]-=.05*late*loss[cut];
                 }
-                if(sets==0){
+                if(sets==0&&f.EstimatedWall>=4){
                     var remaining=ranked.Where(c=>c!=cut||copies[cut.Tile].Count()>1);
                     scores[cut]-=.05*remaining.Select(c=>c.ExpectedLoss+loss[c]).DefaultIfEmpty(0).Min();
                 }
@@ -592,7 +675,10 @@ public partial class Strategy {
         int seen=Math.Min(4,known[tile]);
         // Pair and single waits survive a suji or a wall. The small residual
         // on exhausted honors/terminals accounts for exceptional kokushi waits.
-        if(tile>=27)return seen>=4?.001:seen==3?.012:seen==2?.025:.047;
+        if(tile>=27){
+            if(seen==4&&Ends.Any(i=>i!=tile&&known[i]==4))return 0;
+            return seen>=4?.001:seen==3?.012:seen==2?.025:.047;
+        }
         int rank=tile%9;
         bool terminal=rank==0||rank==8;
         double risk=seen>=4?(terminal?.001:0):seen==3?.008:terminal?.019:.022;

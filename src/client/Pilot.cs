@@ -234,7 +234,7 @@ public class TablePilot {
                     var cuts=strategy.Rank(after,afterTurns).Where(a=>!group.Forbids(a.Tile)).ToList();
                     var best=cuts.FirstOrDefault();
                     if(best==null){line.Value=0;continue;}
-                    foreach(var cut in cuts.Where(a=>a.Adjusted>pass)){
+                    foreach(var cut in cuts.Where(a=>a.Adjusted>pass&&!a.BreaksAnchor)){
                         int id=Tiles.Base(cut.Tile);retained[id]--;
                         bool ok=after.NearDraw&&cut.Distance<=1&&cut.Distance<start&&cut.DrawTenpaiCredit>0||CallHasRoute(after,retained,visible,cut.Distance,beforeYaku,f.Closed,cut);
                         retained[id]++;
@@ -553,11 +553,16 @@ public class TablePilot {
                 var expected=beforeCall.Ids.ToList();
                 if(!expected.Remove(line.A)||!expected.Remove(line.B)||!expected.OrderBy(i=>i).SequenceEqual(sorted))continue;
                 int slot=f.Row.FindIndex(t=>t.Id==line.FirstCut&&!t.Disabled);
-                if(slot>=0&&!meld.Forbids(line.FirstCut))return Tile(f,slot);
+                if(slot>=0&&!meld.Forbids(line.FirstCut)&&
+                    !Choices(f).Any(c=>c.Tile==line.FirstCut&&c.BreaksAnchor))return Tile(f,slot);
             }
         }
         foreach(var c in Choices(f)){
             if(forbidden.Any(g=>g.Forbids(c.Tile)))continue;
+            if(c.BreaksAnchor&&Choices(f).Any(a=>!a.BreaksAnchor&&!forbidden.Any(g=>g.Forbids(a.Tile)))){
+                Hint="保留可碰成役的对子，等待可选牌确认";
+                continue;
+            }
             for(int i=0;i<f.Row.Count;i++)if(f.Row[i].Id==c.Tile&&!f.Row[i].Disabled){
                 if(passedReachHand==f.Signature&&c.PreferDama)Hint="建议切"+Tiles.Name(c.Tile)+"默听";
                 return Tile(f,i);

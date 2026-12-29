@@ -11,7 +11,7 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion(RiichiDesk.Release.Version)]
 
 namespace RiichiDesk {
-internal static class Release { public const string Version="1.5.0"; }
+internal static class Release { public const string Version="1.6.0"; }
 sealed class TableHint : Form {
     public TableHint(){
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
@@ -62,6 +62,32 @@ public class Desk : Form {
     IntPtr target,lastOffered;DateTime nextSearch;bool running,automatic,binding,hotkey,switchOnly;
     string lastKey="",recentOffer="";Rectangle lastBounds;bool resetKey,interrupted,resumeAuto;
     public string LogFolder;DateTime lastSample,attachUntil;
+    readonly Queue<string> decisions=new Queue<string>();
+    void RecordDiscard(Frame f,Move sent){
+        if(sent.Kind!=Command.Discard||sent.Index<0||sent.Index>=f.Row.Count)return;
+        string summary="当前未显示候选";
+        if(choices.Count>0&&lastKey==f.AnalysisKey){
+            summary=string.Join("，",choices.Take(3).Select(a=>Tiles.Name(a.Tile)+"（"+Distance(a.Distance)+
+                "，进张 "+a.Outs+"，估值 "+a.Adjusted.ToString("F0")+"）"))+" "+choices[0].Reason;
+        }
+        string[] seats={"自己","上家","对家","下家"};
+        var line=DateTime.Now.ToString("HH:mm:ss")+"  点击第 "+(sent.Index+1)+" 张 "+Tiles.Name(f.Row[sent.Index].Id)+
+            "  "+sent.Area+"  余牌 "+f.EstimatedWall+"\r\n手牌  "+Names(f.Ids)+"    副露  "+Names(f.Meld)+
+            "\r\n立直  "+string.Join(" ",seats.Where((s,i)=>f.Riichi[i]))+
+            "    不可选  "+Names(f.Row.Where(t=>t.Disabled).Select(t=>t.Id))+
+            "\r\n建议  "+summary+"\r\n公开牌面与本手编码  "+f.AnalysisKey;
+        if(decisions.Count>=128)decisions.Dequeue();
+        decisions.Enqueue(line);
+    }
+    void ShowDecisions(){
+        using(var dialog=new Form{Text="出牌记录 v"+Release.Version,ClientSize=new Size(830,470),
+            StartPosition=FormStartPosition.CenterParent}){
+            var box=new TextBox{Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,ScrollBars=ScrollBars.Vertical,Font=F(10),
+                Text="最近 128 次自动切牌点击，最新在前。点击不代表游戏已接受。关闭助手后清空。可按 Ctrl+A、Ctrl+C 复制。\r\n\r\n"+
+                    (decisions.Count==0?"还没有自动切牌记录。":string.Join("\r\n\r\n",decisions.Reverse()))};
+            dialog.Controls.Add(box);box.Select(0,0);dialog.ShowDialog(this);
+        }
+    }
     void Log(string s){if(LogFolder!=null)File.AppendAllText(Path.Combine(LogFolder,"session.txt"),DateTime.Now.ToString("HH:mm:ss")+" "+s+Environment.NewLine);}
     public void FollowCurrent(){
         WindowState=FormWindowState.Minimized;Arm(true);
@@ -74,6 +100,7 @@ public class Desk : Form {
         ClientSize=new Size(980,680);MinimumSize=new Size(940,675);StartPosition=FormStartPosition.CenterScreen;
         var title=new Label();LabelAt(title,Text,26,17,460,45,24,true);
         AddButton("只开自动和牌",490,22,136,delegate{Arm(true,true);},false);
+        AddButton("出牌记录",774,64,136,ShowDecisions,false);
         var policyLabel=new Label();LabelAt(policyLabel,"九种九牌",640,32,80,28,11,true);
         var policy=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};policy.SetBounds(726,30,184,29);
         policy.Items.AddRange(new object[]{"按起手选择","优先流局","优先做国士无双"});policy.SelectedIndex=0;Controls.Add(policy);
@@ -359,6 +386,7 @@ public class Desk : Form {
                         status.Text=reason;Log(reason);if(prompt!=""){recentOffer="请手动"+Hit.Name(verify.Kind)+"　·　"+reason;tip.Display(bounds,recentOffer);}timer.Interval=100;return;
                     }
                     timer.Interval=200;
+                    RecordDiscard(fresh,verify);
                     pilot.Sent(verify,fresh,check);
                     if(verify.Kind<=Command.Pass)recentOffer="已发送"+Hit.Name(verify.Kind)+"点击，等待牌桌响应。";
                     Log("点击 "+Hit.Name(verify.Kind)+(verify.Kind==Command.Discard&&verify.Index>=0&&verify.Index<fresh.Row.Count?" "+Tiles.Name(fresh.Row[verify.Index].Id):"")+" "+verify.Area.Location);

@@ -271,6 +271,30 @@ public partial class Vision {
             return first;
         }
     }
+    // Require three separate strokes across adjacent columns. A skewed
+    // side discard can score nearly equally as two and three characters.
+    static bool ThreeBars(Pixels p,Surface face,RotateFlipType rotation){
+        using(var flat=FlatFace(p,face,rotation)){
+            if(flat.Width<24||flat.Height<42)return false;
+            int streak=0;
+            for(int x=flat.Width/3;x<=flat.Width*2/3;x++){
+                int runs=0,start=0,last=-flat.Height;
+                bool valid=true;
+                for(int y=1;y<flat.Height/2;y++){
+                    var pixel=flat.GetPixel(x,y);
+                    if(Math.Max(pixel.R,Math.Max(pixel.G,pixel.B))<110){
+                        if(start==0)start=y;
+                    }else if(start!=0){
+                        if(y-start<2||y-start>flat.Height*.09||start-last<2)valid=false;
+                        runs++;last=y;start=0;
+                    }
+                }
+                streak=valid&&runs==3&&start==0?streak+1:0;
+                if(streak>=Math.Max(4,flat.Width*.10))return true;
+            }
+        }
+        return false;
+    }
     List<RiverTile> ReadRivers(Bitmap b,Pixels p,bool[] declarations,List<RiverTile> unread=null){
         var result=new List<RiverTile>();var view=ButtonReader.Viewport(b.Size);int w=view.Width;
         var areas=new[]{Area(view,.36,.49,.34,.28),Area(view,.18,.25,.23,.27),
@@ -311,6 +335,8 @@ public partial class Vision {
                 var place=new Point((box.Left+box.Width/2-view.Left)*10000/w,(box.Top+box.Height/2-view.Top)*10000/view.Height);
                 if(!tile.Accepted&&tile.Id==11&&tile.Error<.25&&tile.Margin>.08&&
                    ThreeCircles(p,surface,rot))tile=new HandTile{Id=11,Error=.15,Margin=.08};
+                if(side&&!sideways&&!tile.Accepted&&tile.Id==2&&tile.Error<.12&&
+                   tile.Margin>=.01&&ThreeBars(p,surface,rot))tile=new HandTile{Id=2,Error=tile.Error,Margin=.04};
                 if(!tile.Accepted){
                     if(unread!=null)unread.Add(new RiverTile{Seat=seat,Id=-1,Position=place});
                     continue;
@@ -368,7 +394,8 @@ public partial class Vision {
         var seen=new bool[4];
         for(int seat=0;seat<4;seat++){
             bool vertical=(seat%2==1);
-            if(vertical&&DecoratedSideDeposit(view,pixels,seat))seen[seat]=true;
+            if(vertical&&(DecoratedSideDeposit(view,pixels,seat)||PurpleDeposit(view,pixels,seat)))seen[seat]=true;
+            if(seat==2&&ThinWhiteDeposit(view,pixels))seen[seat]=true;
             for(int dx=-1;dx<=1&&!seen[seat];dx++)for(int dy=-1;dy<=1&&!seen[seat];dy++){
                 int body=0,edge=0,start=0,end=0;
                 for(int along=-4;along<=4;along++)for(int across=-1;across<=1;across++){
@@ -382,6 +409,39 @@ public partial class Vision {
             }
         }
         return seen;
+    }
+    static bool ThinWhiteDeposit(Rectangle v,Pixels p){
+        // Far stick: the red pip between two long white arms distinguishes
+        // a very thin white body from the turn lamp and nearby river.
+        for(int dy=-12;dy<=12;dy++){
+            int y=v.Top+(int)(v.Height*(.310+dy*.001));
+            int left=0,right=0,red=0;
+            for(int i=-34;i<=34;i++){
+                int x=v.Left+(int)(v.Width*(.502+i*.001));
+                if(Math.Abs(i)<=8){
+                    int k=y*p.Stride+x*3;
+                    if(p.Data[k+2]>190&&p.Data[k]<85&&p.Data[k+1]<85)red++;
+                }else if(StickWhite(p,x,y)){if(i<0)left++;else right++;}
+            }
+            if(red>=2&&left>=23&&right>=23)return true;
+        }
+        return false;
+    }
+    static bool PurpleDeposit(Rectangle v,Pixels p,int seat){
+        int violet=0,gold=0,head=0,tail=0;
+        for(int j=-22;j<=22;j++){
+            bool purple=false,trim=false;
+            for(int i=-8;i<=8;i++){
+                int x=v.Left+(int)(v.Width*((seat==1?.425:.575)+.001*i));
+                int y=v.Top+(int)(v.Height*.39+v.Width*.001*j);
+                int k=y*p.Stride+3*x,r=p.Data[k+2],g=p.Data[k+1],b=p.Data[k];
+                if(b>110&&b>g+45&&r>g+17&&b>r+12)purple=true;
+                if(r>140&&g>95&&r-g>=10&&g>b+22)trim=true;
+            }
+            if(trim)gold++;
+            if(purple){violet++;if(j<-7)head++;if(j>5)tail++;}
+        }
+        return violet>=15&&gold>=8&&head>=3&&tail>=4;
     }
     // A narrow patterned deposit can miss the white-body probes. Check a
     // continuous strip outside the turn light, with dark clearance on both sides.
@@ -706,7 +766,8 @@ public partial class Vision {
         var result=new List<TileGroup>();
         for(int seat=1;seat<=3;seat++){
             bool horizontal=seat==2;
-            var surfaces=Surfaces(p,zones[seat],(int)(w*.015),(int)(w*.066),(int)(w*.011),(int)(w*.049),true);
+            var surfaces=Surfaces(p,zones[seat],(int)(w*.015),(int)(w*.066),(int)(w*.011),(int)(w*.049),true,true)
+                .Where(t=>t.Shade!=3).ToList();
             var faces=surfaces.Where(s=>{
                 double x=(s.Box.Left+s.Box.Width*.5-view.Left)/w;
                 double y=(s.Box.Top+s.Box.Height*.5-view.Top)/view.Height;
@@ -758,6 +819,27 @@ public partial class Vision {
         var faces=Surfaces(p,area,(int)(w*.55),(int)(w*1.33),(int)(w*.43),(int)(w*1.05),true);
         var baseline=faces.Where(s=>Math.Abs(s.Box.Bottom-(row[0].Bottom-w*.50))<w*.36)
             .OrderByDescending(s=>s.Box.Right).ToList();
+        // In replay only, the next-difference button can split the last face.
+        // Two matching tiles with the middle one turned cannot be a chi.
+        if(f.Replay&&needed==1&&baseline.Count==2&&faces.Count==2){
+            var mid=baseline[0];var left=baseline[1];
+            if(!left.Back&&!mid.Back&&left.Box.Left>view.Left+.80*view.Width&&
+                mid.Box.Right>view.Left+.90*view.Width&&mid.Box.Right<view.Left+.93*view.Width&&
+                left.Box.Width<=1.24*left.Box.Height&&mid.Box.Width>1.4*mid.Box.Height&&
+                Math.Abs(mid.Box.Left-left.Box.Right)<.20*w&&Math.Abs(mid.Box.Bottom-left.Box.Bottom)<.10*w){
+                var a=SurfaceTile(p,left,RotateFlipType.RotateNoneFlipNone,true);
+                var bMid=SurfaceTile(p,mid,RotateFlipType.Rotate90FlipNone,true);
+                // Require the uncovered paper at the lower edge of tile three.
+                int paper=0;
+                for(int i=1;i<=6;i++)
+                    if(StickWhite(p,mid.Box.Right+w*i/10,mid.Box.Bottom-w/16))paper++;
+                if(paper>=4&&a.Accepted&&a.Id<27&&a.Id%9!=4&&a.Error<.09&&a.Margin>.09&&
+                    a.Id==bMid.Id&&bMid.Error<.19&&bMid.Margin>.06){
+                    f.Meld=new[]{a.Id,a.Id,a.Id};
+                    f.Groups.Add(new TileGroup{Ids=f.Meld,Called=a.Id,Left=left.Box.Left});
+                }
+            }
+        }
         if(baseline.Count<needed*3||baseline.Count>needed*4)return;
         var groups=new List<TileGroup>();
         if(!ParseGroups(p,baseline,faces,0,needed,w,groups)){
