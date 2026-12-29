@@ -156,12 +156,20 @@ public partial class TablePilot {
             result.evidence=(recovered!=null?"同位置高亮复核":target.Highlighted?"来牌高亮":"牌河新增")+" "+Tiles.Name(target.Id);
             return result;
         }
-        if(incomplete.Length>0)return Prediction.Skip("offer");
-        return Consensus(f);
+        // An outline supplies a seat and a slot, even when the glyph is
+        // unreadable. Keep this same constraint through a blink in the glow.
+        var unresolved=incomplete.FirstOrDefault();
+        if(unresolved==null&&recentDiscard!=null&&recentDiscard.Id<0&&SameMenu(lastResponseView,f)){
+            var same=f.UnreadRiverPlaces.Where(t=>RiverLedger.SamePlace(t,recentDiscard)).ToArray();
+            if(same.Length==1)unresolved=same[0];
+        }
+        if(unresolved!=null&&(f.PastPlaces.Any(t=>RiverLedger.SamePlace(t,unresolved))||
+            f.Rivers.Any(t=>RiverLedger.SamePlace(t,unresolved))))return Prediction.Skip("offer");
+        return Consensus(f,unresolved);
     }
     // Average seat probabilities only for one unambiguous tile. Different possible
     // tiles must all agree on the action AND the physical hand tiles to use.
-    Prediction Consensus(Frame f){
+    Prediction Consensus(Frame f,RiverTile unresolved){
         if(f.Known.Max()>4)return Prediction.Skip("invalid");
         bool chi=f.Buttons.Any(h=>h.Kind==Command.Chi);
         bool pon=f.Buttons.Any(h=>h.Kind==Command.Pon);
@@ -174,7 +182,8 @@ public partial class TablePilot {
         for(int tile=0;tile<34;tile++){
             if(pon&&counts[tile]<2||kan&&counts[tile]!=3||chi&&tile>=27)continue;
             for(int seat=1;seat<=(chi?1:3);seat++){
-                var same=f.Rivers.FirstOrDefault(r=>r.Seat==seat&&Tiles.Base(r.Id)==tile&&EndOfRiver(f,r));
+                if(unresolved!=null&&unresolved.Seat!=seat)continue;
+                var same=unresolved==null?f.Rivers.FirstOrDefault(r=>r.Seat==seat&&Tiles.Base(r.Id)==tile&&EndOfRiver(f,r)):null;
                 if(same==null&&f.Known[tile]>=4)continue;
                 var offer=same??new RiverTile{Seat=seat,Id=tile};
                 var trial=f.WithOffer(offer);
@@ -211,6 +220,12 @@ public partial class TablePilot {
             common.probability=new double[0];
         }
         common.offerKey=PanelKey(f)+"|"+string.Join(",",keys);
+        if(unresolved!=null){
+            var anchor=recentDiscard!=null&&recentDiscard.Id<0&&RiverLedger.SamePlace(recentDiscard,unresolved)
+                ?recentDiscard:unresolved;
+            common.offerKey+="@"+anchor.Position.X+"."+anchor.Position.Y;
+            common.evidence="已定位舍牌 · "+common.evidence;
+        }
         common.ms=elapsed;
         return common;
     }

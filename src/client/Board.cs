@@ -9,6 +9,9 @@ public sealed class RiverTile {
     public bool Highlighted;
     public bool RiichiOffer;
     public Point Position; // hundredths of one percent of the viewport
+    internal Vision.Surface Shape;
+    internal RotateFlipType Rotation;
+    internal double Error,Margin;
 }
 public sealed class RiverLedger {
     sealed class Slot {
@@ -198,7 +201,7 @@ public sealed class RiverLedger {
 public partial class Vision {
     readonly Dictionary<ulong,HandTile> surfaceCache=new Dictionary<ulong,HandTile>();
     public void ClearBoardCache(){surfaceCache.Clear();}
-    sealed class Surface {
+    internal sealed class Surface {
         public Rectangle Box;
         public int[] Left,Right;
         public bool Back;public byte Shade;
@@ -287,15 +290,16 @@ public partial class Vision {
         if(surfaceCache.Count>=768)surfaceCache.Clear();
         surfaceCache[hash]=hit;return hit;
     }
-    static Bitmap FlatFace(Pixels p,Surface face,RotateFlipType orientation){
+    static Bitmap FlatFace(Pixels p,Surface face,RotateFlipType orientation,double edge=.045){
         var box=face.Box;
         var flat=new Bitmap(box.Width,box.Height);
+        double fraction=1-2*edge;
         for(int y=0;y<flat.Height;y++){
-            int row=Math.Min(box.Height-1,(int)((.045+.91*(y+.5)/flat.Height)*box.Height));
+            int row=Math.Min(box.Height-1,(int)((edge+fraction*(y+.5)/flat.Height)*box.Height));
             int left=face.Left[row],width=face.Right[row]-left+1;
             for(int x=0;x<flat.Width;x++){
                 int px=width<box.Width*.72?box.Left+(int)(box.Width*(.08+.84*(x+.5)/flat.Width)):
-                    left+(int)(width*(.045+.91*(x+.5)/flat.Width));
+                    left+(int)(width*(edge+fraction*(x+.5)/flat.Width));
                 int k=(box.Y+row)*p.Stride+3*px;
                 int r=p.Data[k+2],g=p.Data[k+1],blue=p.Data[k];
                 if(face.Shade==3){r=Math.Min(255,r*5/4);g=Math.Min(255,g*5/4);blue=Math.Min(255,blue*5/4);}
@@ -384,7 +388,11 @@ public partial class Vision {
                         if(numeral.Accepted&&numeral.Id==tile.Id&&numeral.Margin>.08)tile=numeral;
                     }
                 }
-                if(sideways&&!tile.Accepted)tile=SurfaceTile(p,surface,(RotateFlipType)(((int)rot+2)%4));
+                var readRotation=rot;
+                if(sideways&&!tile.Accepted){
+                    readRotation=(RotateFlipType)(((int)rot+2)%4);
+                    tile=SurfaceTile(p,surface,readRotation);
+                }
                 // A turned river tile locates the declaring seat even when
                 // the customized deposit stick has a thin, coloured body.
                 if(sideways&&surface.Shade==1&&(tile.Accepted||tile.Error<.28)&&
@@ -409,7 +417,8 @@ public partial class Vision {
                 }
                 bool declaring=highlighted&&surface.Shade==1&&sideways&&tile.Accepted&&
                     (side?ratio<1.30:ratio>1.60)&&OutlinedOffer(p,box);
-                result.Add(new RiverTile{Seat=seat,Id=Tiles.Base(tile.Id),Highlighted=highlighted,RiichiOffer=declaring,Position=place});
+                result.Add(new RiverTile{Seat=seat,Id=Tiles.Base(tile.Id),Highlighted=highlighted,RiichiOffer=declaring,
+                    Position=place,Shape=surface,Rotation=readRotation,Error=tile.Error,Margin=tile.Margin});
             }
         }
         return result;

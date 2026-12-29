@@ -5,6 +5,35 @@ using System.Collections.Generic;
 
 namespace RiichiDesk {
 public partial class Vision {
+    // Reject an apparent rank that cannot produce the observed buttons.
+    // The policy still checks the full move mask, including kuikae.
+    static bool FitsPrompt(Frame f,int seat,int id){
+        var counts=Tiles.Counts(f.Ids);
+        if(f.Buttons.Any(h=>h.Kind==Command.Pon)&&counts[id]<2)return false;
+        if(f.Buttons.Any(h=>h.Kind==Command.Kan)&&counts[id]!=3)return false;
+        if(!f.Buttons.Any(h=>h.Kind==Command.Chi))return true;
+        if(seat!=1||id>=27)return false;
+        for(int first=Math.Max(id-2,id/9*9);first<=id&&first+2<(id/9+1)*9;first++)
+            if(Enumerable.Range(first,3).All(t=>t==id||counts[t]>0))return true;
+        return false;
+    }
+    static string ScoreNote(HandTile tile){
+        return tile.Id+"~"+(int)(tile.Error*1000)+"/"+(int)(tile.Margin*1000);
+    }
+    bool VerifyFaint(Pixels pixels,Surface face,RotateFlipType rotation,HandTile a,HandTile b,Frame f){
+        // Two resizes of one crop are correlated. Require agreement from
+        // a different crop, including the numeral alone on characters.
+        if(a.Id!=b.Id||a.Id==31||Math.Max(a.Error,b.Error)>.24||Math.Min(a.Margin,b.Margin)<.012)return false;
+        using(var wide=FlatFace(pixels,face,rotation,.018))
+        using(var tight=FlatFace(pixels,face,rotation,.075)){
+            var c=Match(wide,new Rectangle(Point.Empty,wide.Size),true,true,H,false,false,false,true);
+            var d=Match(tight,new Rectangle(Point.Empty,tight.Size),true,true,Tiles.Base(a.Id)<9?14:H,false,true,false,true);
+            f.RecordRecovery("河尾重检["+ScoreNote(c)+","+ScoreNote(d)+"]");
+            return c.Id==a.Id&&d.Id==a.Id&&(c.Accepted||d.Accepted)&&
+                Math.Max(c.Error,d.Error)<.21&&Math.Min(c.Margin,d.Margin)>.025&&
+                Math.Max(c.Margin,d.Margin)>.05;
+        }
+    }
     // The gold outline and the face can pulse independently. Re-segment
     // dim + bright paper as one face only in a confirmed response panel.
     internal void RecheckOfferFaces(Bitmap b,Frame f){
@@ -38,11 +67,16 @@ public partial class Vision {
                 using(var normalized=new Bitmap(flat,48,64)){
                     var a=Match(flat,new Rectangle(Point.Empty,flat.Size),true,true,H,false,side,false,true);
                     var c=Match(normalized,new Rectangle(0,0,48,64),true,true,H,false,side,false,true);
-                    if(!a.Accepted||!c.Accepted||a.Id!=c.Id||Math.Min(a.Error,c.Error)>.14){
-                        f.RecordRecovery("河尾待定"+seat+"["+a.Id+","+c.Id+"]");
+                    if((!a.Accepted||!c.Accepted||a.Id!=c.Id||Math.Min(a.Error,c.Error)>.14)&&
+                       !VerifyFaint(p,face,rotation,a,c,f)){
+                        f.RecordRecovery("河尾待定"+seat+"["+ScoreNote(a)+","+ScoreNote(c)+"]");
                         continue;
                     }
                     spot.Id=Tiles.Base(a.Id);
+                    if(!FitsPrompt(f,seat,spot.Id)){
+                        f.RecordRecovery("复读与按钮不符"+seat+"."+spot.Id);
+                        continue;
+                    }
                 }
                 // Blank paper alone is insufficient evidence for an unmarked white dragon.
                 if(spot.Id==31&&!spot.Highlighted||f.Known[spot.Id]>=4)continue;

@@ -28,7 +28,12 @@ public partial class Frame {
             detail+=" 副露组="+Open+" 未通过手牌位="+string.Join(",",rejected);
         }
         var counts=Known;
-        for(int i=0;i<counts.Length;i++)if(counts[i]>4)detail+=" "+i+"="+Sources(i);
+        for(int i=0;i<counts.Length;i++)if(counts[i]>4){
+            detail+=" "+i+"="+Sources(i);
+            var spots=Rivers.Where(t=>Tiles.Base(t.Id)==i).Select(t=>t.Seat+"@"+t.Position.X+"."+t.Position.Y+
+                "~"+(int)(1000*t.Error)+"/"+(int)(1000*t.Margin));
+            detail+=" 现河位置="+string.Join(",",spots);
+        }
         return detail;
     }
 }

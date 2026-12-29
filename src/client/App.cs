@@ -352,6 +352,7 @@ public partial class Desk : Form {
     Frame ReadTable(Bitmap b){
         var f=vision.Read(b);f.Buttons=buttonReader.Read(b,out f.PossiblePrompt,f);
         vision.RecheckOfferFaces(b,f);
+        vision.RecheckDrawCounts(b,f);
         return f;
     }
     public static string DescribeOffer(Frame f,Move move,TablePilot pilot){

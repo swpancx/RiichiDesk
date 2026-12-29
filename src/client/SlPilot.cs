@@ -38,6 +38,12 @@ public partial class TablePilot {
         if(won||declared||discardLocked&&!f.Waiting||f.Replay)return null;
         prediction=window==Window.Response?ReadResponse(f):Decide.Run(policy,strategy,f,window,index);
         if(prediction.head=="skip"){
+            if(prediction.reason=="invalid"&&f.Known.Max()>4){
+                var known=f.Known;
+                int conflict=Array.FindIndex(known,n=>n>4);
+                Hint=Tiles.Name(conflict)+"共读到"+known[conflict]+"张，牌面复核未通过，请手动确认。";
+                return null;
+            }
             Hint=Explain(prediction.reason)+"，请手动确认。";
             return null;
         }
@@ -49,7 +55,8 @@ public partial class TablePilot {
             if(matches.Count!=1)return Hold("ui");
             var move=Button(matches[0],f);
             move.ResponseKey=prediction.offerKey;
-            move.NeedsConfirmation=window==Window.Response&&
+            move.DrawReview=f.DrawReview;
+            move.NeedsConfirmation=f.DrawReview!=""||window==Window.Response&&
                 (f.OfferReread||!f.Rivers.Any(t=>t.Seat!=0&&t.Highlighted)||f.Buttons.Any(h=>h.ContrastRecovered));
             if(command==Command.Chi||command==Command.Pon){
                 var selected=prediction.candidates.Single(c=>c[0]==best);
@@ -58,6 +65,7 @@ public partial class TablePilot {
                 Hint="SL 建议"+Hit.Name(command)+"，使用"+Tiles.Name(selected[2])+"、"+Tiles.Name(selected[3]);
             }else Hint="SL 建议"+Hit.Name(command);
             if(prediction.evidence!="")Hint+=" · "+prediction.evidence;
+            if(f.DrawReview!="")Hint+=" · 已复核牌河";
             move.SLPass=command==Command.Pass&&!f.Waiting;
             return move;
         }
@@ -66,7 +74,9 @@ public partial class TablePilot {
             return Hold("slot");
         }
         Hint="SL 建议切"+Tiles.Name(best)+(prediction.head=="R"?"宣言立直":"");
-        return Tile(f,slot);
+        var discard=Tile(f,slot);
+        discard.DrawReview=f.DrawReview;
+        return discard;
     }
 
     Move Declaration(Frame expected,Frame current,List<HandTile> observed){

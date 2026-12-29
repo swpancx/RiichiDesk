@@ -9,9 +9,9 @@ public class Move {
     public Command Kind;public Rectangle Area;public string State;public int Index=-1;
     public bool Retry; internal int[] SLPair; internal bool SLPass;
     internal int CalledId=-1;
-    internal string ResponseKey="";
+    internal string ResponseKey="",DrawReview="";
     internal bool NeedsConfirmation;
-    public string Key {get{return Kind+"|"+Index+"|"+State+(SLPair==null?"":"|"+string.Join(",",SLPair))+"|"+ResponseKey;}}
+    public string Key {get{return Kind+"|"+Index+"|"+State+(SLPair==null?"":"|"+string.Join(",",SLPair))+"|"+ResponseKey+(DrawReview==""?"":"|"+DrawReview);}}
 }
 public partial class TablePilot {
     readonly Strategy strategy;
@@ -211,10 +211,17 @@ public partial class TablePilot {
             Hint="还有操作按钮待确认，请手动选择。";return null;
         }
         bool reached=declared||f.Riichi[0];
-        if(lastOffer!=null&&lastOffer.ResponseKey==""&&!retried&&DateTime.UtcNow>=retryAfter&&f.Signature==lastOffer.State&&
+        if(lastOffer!=null&&lastOffer.ResponseKey==""&&lastOffer.DrawReview==f.DrawReview&&
+           !retried&&DateTime.UtcNow>=retryAfter&&f.Signature==lastOffer.State&&
            string.Join(",",buttons.Select(h=>h.Kind).OrderBy(k=>k))==offerLayout){
             var again=buttons.FirstOrDefault(h=>h.Kind==lastOffer.Kind&&lastOffer.Area.Contains(h.Area.X+h.Area.Width/2,h.Area.Y+h.Area.Height/2));
             if(again!=null){
+                if(buttons.Any(h=>h.Kind==Command.Riichi)){
+                    if(!f.Valid||f.Waiting||reached||f.PossiblePrompt)return null;
+                    var reviewed=Suggest(f,Window.Draw);
+                    if(reviewed==null||reviewed.Key!=lastOffer.Key)return null;
+                    reviewed.Retry=true;return reviewed;
+                }
                 var retry=Button(again,f);retry.SLPair=lastOffer.SLPair;retry.SLPass=lastOffer.SLPass;retry.Retry=true;
                 return retry;
             }
