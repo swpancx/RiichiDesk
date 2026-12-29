@@ -56,6 +56,7 @@ public partial class TablePilot {
             var move=Button(matches[0],f);
             move.ResponseKey=prediction.offerKey;
             move.DrawReview=f.DrawReview;
+            move.ReviewedPlace=f.ReviewedPlace;
             move.NeedsConfirmation=f.DrawReview!=""||window==Window.Response&&
                 (f.OfferReread||!f.Rivers.Any(t=>t.Seat!=0&&t.Highlighted)||f.Buttons.Any(h=>h.ContrastRecovered));
             if(command==Command.Chi||command==Command.Pon){
@@ -76,6 +77,8 @@ public partial class TablePilot {
         Hint="SL 建议切"+Tiles.Name(best)+(prediction.head=="R"?"宣言立直":"");
         var discard=Tile(f,slot);
         discard.DrawReview=f.DrawReview;
+        discard.ReviewedPlace=f.ReviewedPlace;
+        if(f.DrawReview!="")Hint+=" · 已复核牌河";
         return discard;
     }
 

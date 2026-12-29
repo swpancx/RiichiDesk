@@ -20,6 +20,45 @@ public partial class Vision {
     static string ScoreNote(HandTile tile){
         return tile.Id+"~"+(int)(tile.Error*1000)+"/"+(int)(tile.Margin*1000);
     }
+    // Two interpolations can agree on the suit while disagreeing on the
+    // numeral. Keep every plausible rank, and never choose between suits.
+    int CheckCharacterOffer(Pixels pixels,Surface face,RotateFlipType rotation,
+                            HandTile a,HandTile b,Frame f,RiverTile spot){
+        int x=Tiles.Base(a.Id),y=Tiles.Base(b.Id);
+        if(!spot.Highlighted||spot.Seat!=1||!f.Buttons.Any(h=>h.Kind==Command.Chi)||
+            x<0||y<0||x>=9||y>=9||Math.Max(a.Error,b.Error)>.125)return -1;
+        bool legalX=FitsPrompt(f,1,x),legalY=FitsPrompt(f,1,y);
+        if(!legalX&&!legalY||x!=y&&legalX&&legalY)return -1;
+        int id=legalX?x:y;
+        if(f.Known[id]>=4)return -1;
+        var rejected=x==id?b:a;
+        if(x!=y&&rejected.Accepted&&rejected.Margin>.05)return -1;
+        using(var wide=FlatFace(pixels,face,rotation,.025))
+        using(var tight=FlatFace(pixels,face,rotation,.065))
+        using(var normal=new Bitmap(tight,48,64)){
+            var top=Match(wide,new Rectangle(Point.Empty,wide.Size),true,true,14,false,true,false,true);
+            var zoom=Match(normal,new Rectangle(Point.Empty,normal.Size),true,true,14,false,false,false,true);
+            f.RecordRecovery("来牌数字["+ScoreNote(top)+","+ScoreNote(zoom)+"]");
+            if(top.Accepted&&Tiles.Base(top.Id)!=id||zoom.Accepted&&Tiles.Base(zoom.Id)!=id)return -1;
+            bool digit=top.Accepted&&Tiles.Base(top.Id)==id||zoom.Accepted&&Tiles.Base(zoom.Id)==id;
+            if(x==y){
+                // The full-face winners agree but were too close to the
+                // runner-up. Require additional evidence from the numeral.
+                bool confirmed=new[]{top,zoom}.Any(t=>Tiles.Base(t.Id)==id&&t.Error<.12&&t.Margin>.075);
+                return confirmed&&(Tiles.Base(top.Id)==id&&Tiles.Base(zoom.Id)==id||
+                    id==2&&ThreeBars(pixels,face,rotation))?id:-1;
+            }
+            if(digit&&(Tiles.Base(top.Id)==id&&Tiles.Base(zoom.Id)==id||
+                id==2&&ThreeBars(pixels,face,rotation)))return id;
+            // When the numeral alone is weak, accept only a unique legal
+            // character rank, independently clear suit and no close alternative.
+            if(Enumerable.Range(0,9).Count(rank=>FitsPrompt(f,1,rank))!=1)return -1;
+            var otherSuits=Enumerable.Range(0,37).Where(k=>Tiles.Base(k)>=9).ToArray();
+            if(new[]{a,b}.Any(t=>t.Scores==null||otherSuits.Min(k=>t.Scores[k])-t.Error<.05))return -1;
+            if(Tiles.Base(top.Id)!=id&&Tiles.Base(zoom.Id)!=id&&!(id==2&&ThreeBars(pixels,face,rotation)))return -1;
+            return id;
+        }
+    }
     bool VerifyFaint(Pixels pixels,Surface face,RotateFlipType rotation,HandTile a,HandTile b,Frame f){
         // Two resizes of one crop are correlated. Require agreement from
         // a different crop, including the numeral alone on characters.
@@ -69,10 +108,13 @@ public partial class Vision {
                     var c=Match(normalized,new Rectangle(0,0,48,64),true,true,H,false,side,false,true);
                     if((!a.Accepted||!c.Accepted||a.Id!=c.Id||Math.Min(a.Error,c.Error)>.14)&&
                        !VerifyFaint(p,face,rotation,a,c,f)){
-                        f.RecordRecovery("河尾待定"+seat+"["+ScoreNote(a)+","+ScoreNote(c)+"]");
-                        continue;
-                    }
-                    spot.Id=Tiles.Base(a.Id);
+                        spot.Id=CheckCharacterOffer(p,face,rotation,a,c,f,spot);
+                        if(spot.Id<0){
+                            f.RecordRecovery("河尾待定"+seat+"["+ScoreNote(a)+","+ScoreNote(c)+"]");
+                            continue;
+                        }
+                        f.RecordRecovery("花色及按钮复核"+seat+"["+ScoreNote(a)+","+ScoreNote(c)+"]>"+spot.Id);
+                    }else spot.Id=Tiles.Base(a.Id);
                     if(!FitsPrompt(f,seat,spot.Id)){
                         f.RecordRecovery("复读与按钮不符"+seat+"."+spot.Id);
                         continue;

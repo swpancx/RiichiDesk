@@ -10,10 +10,15 @@ public class Move {
     public bool Retry; internal int[] SLPair; internal bool SLPass;
     internal int CalledId=-1;
     internal string ResponseKey="",DrawReview="";
+    internal RiverTile ReviewedPlace;
     internal bool NeedsConfirmation;
     public string Key {get{return Kind+"|"+Index+"|"+State+(SLPair==null?"":"|"+string.Join(",",SLPair))+"|"+ResponseKey+(DrawReview==""?"":"|"+DrawReview);}}
 }
 public partial class TablePilot {
+    RiverTile stableReview;
+    static bool SameReview(RiverTile a,RiverTile b){
+        return a==null?b==null:b!=null&&a.Id==b.Id&&RiverLedger.SamePlace(a,b);
+    }
     readonly Strategy strategy;
     Frame beforeCall,riichiHand,lastWaiting,orphanOpening;
     int observedOpen;
@@ -211,7 +216,7 @@ public partial class TablePilot {
             Hint="还有操作按钮待确认，请手动选择。";return null;
         }
         bool reached=declared||f.Riichi[0];
-        if(lastOffer!=null&&lastOffer.ResponseKey==""&&lastOffer.DrawReview==f.DrawReview&&
+        if(lastOffer!=null&&lastOffer.ResponseKey==""&&lastOffer.DrawReview==f.DrawReview&&SameReview(lastOffer.ReviewedPlace,f.ReviewedPlace)&&
            !retried&&DateTime.UtcNow>=retryAfter&&f.Signature==lastOffer.State&&
            string.Join(",",buttons.Select(h=>h.Kind).OrderBy(k=>k))==offerLayout){
             var again=buttons.FirstOrDefault(h=>h.Kind==lastOffer.Kind&&lastOffer.Area.Contains(h.Area.X+h.Area.Width/2,h.Area.Y+h.Area.Height/2));
@@ -264,7 +269,7 @@ public partial class TablePilot {
             if(reply==null)return null;
             if(lastOffer!=null&&lastOffer.ResponseKey!=""){
                 if(reply.ResponseKey==lastOffer.ResponseKey){
-                    if(lastOffer.Key!=reply.Key||retried||DateTime.UtcNow<retryAfter||
+                    if(lastOffer.Key!=reply.Key||!SameReview(lastOffer.ReviewedPlace,reply.ReviewedPlace)||retried||DateTime.UtcNow<retryAfter||
                        !lastOffer.Area.Contains(reply.Area.X+reply.Area.Width/2,reply.Area.Y+reply.Area.Height/2))return null;
                     reply.Retry=true;
                 }else if(f.Rivers.Count+f.PastRiver.Length<=lastResponseRiverSize){
@@ -322,6 +327,7 @@ public partial class TablePilot {
         if(initial==null||fresh==null)return "复核时已无动作";
         if(onlyWin&&fresh.Kind!=Command.EnableWin)return "仅允许自动和牌开关";
         if(initial.Key!=fresh.Key)return "手牌、按钮、来牌或模型选择已变化";
+        if(!SameReview(initial.ReviewedPlace,fresh.ReviewedPlace))return "复读的牌河位置已变化";
         if(!initial.Area.Contains(fresh.Area.X+fresh.Area.Width/2,fresh.Area.Y+fresh.Area.Height/2))
             return "目标位置已变化";
         return "";
@@ -329,7 +335,8 @@ public partial class TablePilot {
     public bool Ready(Move m,Frame f){return Ready(m,f,false);}
     public bool Ready(Move m,Frame f,bool recapture){
         if(m==null){stable=0;stableKey="";return false;}
-        bool same=stableKey==m.Key&&stableArea.Contains(m.Area.X+m.Area.Width/2,m.Area.Y+m.Area.Height/2);
+        bool same=stableKey==m.Key&&SameReview(stableReview,m.ReviewedPlace)&&stableArea.Contains(m.Area.X+m.Area.Width/2,m.Area.Y+m.Area.Height/2);
+        if(!same)stableReview=m.ReviewedPlace;
         stable=same?stable+1:1;stableKey=m.Key;stableArea=m.Area;
         // Give the client's win button time to appear before cutting a
         // structurally complete but possibly yaku-less open hand.

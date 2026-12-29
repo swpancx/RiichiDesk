@@ -112,15 +112,35 @@ public partial class Vision {
         var faces=Surfaces(p,area,(int)(w*.50),(int)(w*1.40),(int)(w*.40),(int)(w*1.10),true,true);
         var row=faces.Where(s=>s.Box.Left>f.Row.Last().Face.Right&&Math.Abs(s.Box.Bottom-(bottom-w*.50))<w*.41)
             .OrderByDescending(s=>s.Box.Right).ToList();
-        f.RecordRecovery("副露候选"+row.Count+"/"+(3*count)+(expected==null?"独立":"有记录"));
-        if(row.Count!=3*count||row.Any(s=>s.Back)||Math.Abs(row[0].Box.Right-(view.Left+.947*view.Width))>w*.45)return null;
+        // A concealed kan occupies four columns: back, face, face, back.
+        // Count the two backs only as a pair. A stacked kan or an occluded
+        // group cannot be reconstructed from the old hand alone.
+        int backs=row.Count(s=>s.Back),wanted=3*count+backs/2;
+        f.RecordRecovery("副露候选"+row.Count+"/"+wanted+(expected==null?"独立":"有记录"));
+        if(backs%2!=0||row.Count!=wanted||Math.Abs(row[0].Box.Right-(view.Left+.947*view.Width))>w*.45)return null;
         var groups=new List<TileGroup>();
+        int offset=0;
         for(int n=0;n<count;n++){
-            var trio=row.Skip(n*3).Take(3).Reverse().ToList();
+            if(offset>=row.Count)return null;
+            int length=row[offset].Back?4:3;
+            var trio=row.Skip(offset).Take(length).Reverse().ToList();
+            if(trio.Count!=length)return null;
+            offset+=length;
             if(trio.Max(s=>s.Box.Bottom)-trio.Min(s=>s.Box.Bottom)>w*.23||
                 trio.Skip(1).Where((s,i)=>Math.Abs(s.Box.Left-trio[i].Box.Right)>w*.29).Any())return null;
             var turned=trio.Where(s=>s.Box.Width>1.36*s.Box.Height).ToList();
-            if(turned.Count!=1)return null;
+            if(length==4){
+                if(turned.Count!=0||!trio[0].Back||trio[1].Back||trio[2].Back||!trio[3].Back)return null;
+                var pair=trio.Skip(1).Take(2).Select(s=>SurfaceTile(p,s,RotateFlipType.RotateNoneFlipNone,true)).ToArray();
+                int id=Tiles.Base(pair[0].Id);
+                if(pair.Any(t=>!t.Accepted||Tiles.Base(t.Id)!=id)||id<27&&id%9==4&&pair.Count(t=>t.Id>=34)!=1)return null;
+                var kan=new[]{id,pair[0].Id,pair[1].Id,id};
+                if(expected!=null&&(expected[n].Called>=0||!expected[n].Ids.OrderBy(x=>x).SequenceEqual(kan.OrderBy(x=>x))))return null;
+                groups.Add(new TileGroup{Ids=kan,Called=-1,Left=trio[0].Box.Left});
+                f.RecordRecovery("暗杠复读"+id);
+                continue;
+            }
+            if(trio.Any(s=>s.Back)||turned.Count!=1)return null;
             var side=turned[0];
             if(faces.Any(s=>!row.Contains(s)&&Math.Abs(s.Box.Left-side.Box.Left)<w*.40&&
                 Math.Abs(s.Box.Bottom-side.Box.Top)<w*.30))return null;
@@ -133,6 +153,7 @@ public partial class Vision {
             if(ids==null)return null;
             groups.Add(new TileGroup{Ids=ids,Called=group.Called,Left=trio[0].Box.Left});
         }
+        if(offset!=row.Count)return null;
         var copy=f.ForTick();
         copy.Groups=groups;copy.Meld=groups.SelectMany(g=>g.Ids).ToArray();
         if(!copy.Valid)return null;

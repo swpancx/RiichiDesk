@@ -355,6 +355,18 @@ public partial class Desk : Form {
         vision.RecheckDrawCounts(b,f);
         return f;
     }
+    Frame RepairTable(Bitmap image,Frame raw){
+        var current=pilot.Repair(image,vision,raw);
+        if(!raw.Valid&&current.Valid){
+            // Initial vision skipped both reviews on a partial meld. Re-run
+            // against this same capture without modifying the cached lists.
+            current.Rivers=current.Rivers.ToList();
+            current.UnreadRiverPlaces=current.UnreadRiverPlaces.ToList();
+            vision.RecheckOfferFaces(image,current);
+            vision.RecheckDrawCounts(image,current);
+        }
+        return current;
+    }
     public static string DescribeOffer(Frame f,Move move,TablePilot pilot){
         if(f.Replay)return "";
         string menu=string.Join(" / ",f.Buttons.Where(h=>h.Kind<=Command.Pass).OrderBy(h=>h.Area.Left).Select(h=>Hit.Name(h.Kind)));
@@ -376,7 +388,7 @@ public partial class Desk : Form {
             if(bounds!=lastBounds){pilot.Moved();scenes.Reset();lastKey="";lastBounds=bounds;}
             using(var b=Desktop.Capture(bounds)){
                 bool changed;
-                Frame f=pilot.Repair(b,vision,scenes.Read(b,ReadTable,out changed).ForTick());
+                Frame f=RepairTable(b,scenes.Read(b,ReadTable,out changed).ForTick());
                 bool result=f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish||h.Kind==Command.Ended);
                 if(result){
                     rivers.Reset();scenes.Reset();vision.ClearBoardCache();
@@ -412,7 +424,7 @@ public partial class Desk : Form {
                     TraceEvent("取消","焦点或窗口位置改变");return;
                 }
                 using(var check=Desktop.Capture(bounds)){
-                    Frame fresh=pilot.Repair(check,vision,ReadTable(check));
+                    Frame fresh=RepairTable(check,ReadTable(check));
                     rivers.Project(fresh);
                     var verify=pilot.PlanAutomatic(check,vision,fresh,switchOnly);
                     DisplaySL(pilot,fresh,check,verify);
