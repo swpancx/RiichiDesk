@@ -6,61 +6,83 @@ using System.Runtime.InteropServices;
 namespace RiichiDesk {
 // No timers, capture or input in this class. Replays use the same transitions as Desk.
 public sealed class MatchLoop {
-    public enum Step { Off, Home, Rooms, Modes, Joining, Queued, Playing, Result, Returning }
+    public enum Step { Off, Detecting, Rooms, Modes, Joining, Queued, Playing, Result, AfterPopup, Returning }
     public Step State {get;private set;}
     public int Completed {get;private set;}
     public bool Active {get{return State!=Step.Off;}}
     RoutePage candidate;
+    bool stable;
     DateTime due;
-    public void Debounce(){candidate=RoutePage.Unknown;}
-    public void Start(){Completed=0;State=Step.Home;due=DateTime.MinValue;Debounce();}
+    public void Debounce(){candidate=RoutePage.Unknown;stable=false;}
+    public void Start(){Completed=0;State=Step.Detecting;due=DateTime.MinValue;Debounce();}
     public void Stop(){State=Step.Off;Debounce();}
-    public bool CanReadTable {get{return State==Step.Playing||State==Step.Joining||State==Step.Queued;}}
+    public bool CanReadTable {get{return State==Step.Detecting||State==Step.Playing||State==Step.Joining||State==Step.Queued;}}
     public bool Enter(Frame f){
         if(!Active||!CanReadTable||f.Replay)return false;
         if(State==Step.Playing)return true;
-        if(!f.Valid||f.Buttons.Any(h=>h.Kind==Command.Finish||h.Kind==Command.Round||h.Kind==Command.Ended))return false;
+        if(f.Buttons.Any(h=>h.Kind==Command.Finish||h.Kind==Command.Ended))return false;
+        // Round and reconnect dialogs have their own button templates and
+        // still go through the pilot's fresh-frame verification.
+        bool dialog=State==Step.Detecting&&!f.PossiblePrompt&&f.Buttons.Count==1&&
+            (f.Buttons[0].Kind==Command.Round||f.Buttons[0].Kind==Command.Resume&&f.Buttons[0].Error<40);
+        if(!dialog&&(!f.Valid||f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Resume)))return false;
         State=Step.Playing;Debounce();return true;
     }
     bool Permitted(RoutePage p){
+        bool start=State==Step.Detecting;
         switch(p){
-            case RoutePage.Lobby:return State==Step.Home||State==Step.Rooms||State==Step.Returning||State==Step.Result;
-            case RoutePage.Ranked:return State==Step.Rooms||State==Step.Modes;
-            case RoutePage.Gold:return State==Step.Modes||State==Step.Joining;
-            case RoutePage.RankResult:return State==Step.Playing||State==Step.Result;
-            case RoutePage.Rewards:return State==Step.Playing||State==Step.Result||State==Step.Returning;
+            case RoutePage.Lobby:return start||State==Step.Rooms||State==Step.Returning||State==Step.Result||State==Step.AfterPopup;
+            case RoutePage.Ranked:return start||State==Step.Rooms||State==Step.Modes;
+            case RoutePage.Gold:return start||State==Step.Modes||State==Step.Joining;
+            case RoutePage.RankResult:return start||State==Step.Playing||State==Step.Result||State==Step.AfterPopup;
+            case RoutePage.RewardPopup:return start||State==Step.Playing||State==Step.Result||State==Step.Returning;
+            case RoutePage.Rewards:return start||State==Step.Playing||State==Step.Result||State==Step.AfterPopup||State==Step.Returning;
             default:return false;
         }
     }
     public bool Observe(RoutePage p,DateTime now){
-        if(p==RoutePage.Waiting&&(State==Step.Joining||State==Step.Modes))State=Step.Queued;
+        if(p==RoutePage.Waiting&&(State==Step.Detecting||State==Step.Joining||State==Step.Modes))State=Step.Queued;
         if(!Permitted(p)||now<due){Debounce();return false;}
-        if(candidate!=p){candidate=p;return false;}
-        return true;
+        if(candidate!=p){candidate=p;stable=false;return false;}
+        stable=true;return true;
     }
-    public bool Verified(RoutePage prior,RoutePage fresh){return prior==candidate&&prior==fresh&&Permitted(fresh);}
+    public bool Verified(RoutePage prior,RoutePage fresh){return stable&&prior==candidate&&prior==fresh&&Permitted(fresh);}
     public void Sent(RoutePage p,DateTime now){
         if(!Verified(p,p))return;
         Debounce();
         due=now.AddMilliseconds(p==RoutePage.Gold?4300:1050);
         switch(p){
             case RoutePage.Lobby:
-                if(State==Step.Returning||State==Step.Result)Completed++;
+                if(State==Step.Returning||State==Step.Result||State==Step.AfterPopup)Completed++;
                 State=Step.Rooms;break;
             case RoutePage.Ranked:State=Step.Modes;break;
             case RoutePage.Gold:State=Step.Joining;break;
             case RoutePage.RankResult:State=Step.Result;break;
+            case RoutePage.RewardPopup:State=Step.AfterPopup;break;
             case RoutePage.Rewards:State=Step.Returning;break;
+        }
+    }
+    public static string PageText(RoutePage p){
+        switch(p){
+            case RoutePage.Lobby:return "大厅 · 段位场";
+            case RoutePage.Ranked:return "段位场 · 金之间";
+            case RoutePage.Gold:return "金之间 · 四人南";
+            case RoutePage.Waiting:return "匹配中";
+            case RoutePage.RankResult:return "段位结算 · 确认";
+            case RoutePage.RewardPopup:return "获得奖励 · 点击空白处";
+            case RoutePage.Rewards:return "终局奖励 · 确认";
+            default:return "等待画面稳定";
         }
     }
     public string WaitingText {
         get{
+            if(candidate!=RoutePage.Unknown)return "正在核对"+PageText(candidate);
             switch(State){
-                case Step.Home:return "等待大厅「段位场」";
+                case Step.Detecting:return "正在识别当前阶段";
                 case Step.Rooms:return "等待段位场「金之间」";
                 case Step.Modes:return "等待金之间「四人南」";
                 case Step.Joining:case Step.Queued:return "金之间 · 四人南匹配中，等待牌桌";
-                case Step.Result:return "等待终局奖励确认";
+                case Step.Result:case Step.AfterPopup:return "等待终局奖励确认";
                 case Step.Returning:return "等待返回大厅";
                 default:return "等待牌桌或终局确认";
             }
@@ -101,7 +123,7 @@ public partial class Desk {
         if(before!=cycle.State)TraceEvent("连打","已匹配排队，停止点选，等待牌桌");
         if(page==RoutePage.Unknown&&cycle.CanReadTable)return false;
         tip.Hide();
-        if(cycle.State!=MatchLoop.Step.Playing)headline.Text=cycle.WaitingText;
+        if(cycle.State!=MatchLoop.Step.Playing||page!=RoutePage.Unknown)headline.Text=cycle.WaitingText;
         status.Text="自动连打 · "+cycle.WaitingText+"    F8 停止";
         if(!ready||Desktop.GetForegroundWindow()!=target||Desktop.Bounds(target)!=bounds)return true;
         using(var check=Desktop.Capture(bounds)){
@@ -116,7 +138,7 @@ public partial class Desk {
             }
             cycle.Sent(page,DateTime.UtcNow);
             if(page==RoutePage.Lobby)ClearMatch("自动连打 · 已完成 "+cycle.Completed+" 场");
-            TraceEvent("连打","已点击 "+page+" "+BoundsText(area)+" · "+cycle.WaitingText);
+            TraceEvent("连打","已点击 "+MatchLoop.PageText(page)+" "+BoundsText(area)+" · "+cycle.WaitingText);
             status.Text="自动连打 · "+cycle.WaitingText+"    F8 停止";
         }
         return true;

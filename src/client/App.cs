@@ -170,7 +170,7 @@ public partial class Desk : Form {
         if(hotkey){Desktop.UnregisterHotKey(Handle,1);hotkey=false;}
         if(resetKey){Desktop.UnregisterHotKey(Handle,2);resetKey=false;}
         if(cycle.Active&&cycle.State!=MatchLoop.Step.Playing){
-            headline.Text="自动连打已停止";detail.Text="要再次连打，请返回大厅后点击“自动连打”。";
+            headline.Text="自动连打已停止";detail.Text="可在当前界面再次点击“自动连打”，助手将识别所处阶段。";
             source.Text="已停止";
         }
         cycle.Stop();status.Text=message;
@@ -190,7 +190,7 @@ public partial class Desk : Form {
     }
     void ShowDemo(){
         Stop("");using(var b=Vision.Asset("demo.png"))ShowFrame(vision.Read(b),"示例手牌  ·  来自所附截图",b);
-        status.Text="单场请在牌桌开启。连打请在大厅开启，按 F8 可随时停止。";
+        status.Text="单场请在牌桌开启。自动连打可从大厅、匹配、牌桌或结算页接管，按 F8 停止。";
     }
     void OpenFile(){
         Stop("");using(var dialog=new OpenFileDialog {Filter="截图文件|*.png;*.jpg;*.jpeg;*.bmp",Title="选择完整的牌桌截图"}){
@@ -305,7 +305,7 @@ public partial class Desk : Form {
         if(click&&!hotkey){status.Text="F8 已被占用。请释放该快捷键，再开启自动操作。";return;}
         resetKey=Desktop.RegisterHotKey(Handle,2,0x4000,118);
         running=true;automatic=click;binding=true;pilot.Reset();lastKey=recentOffer="";modelChoice.Enabled=false;
-        if(repeat){cycle.Start();ClearMatch("自动连打 · 等待大厅");}
+        if(repeat){cycle.Start();ClearMatch("自动连打 · 正在识别当前阶段");}
         frameNo=0;wasPanel=false;watchKey="";
         TraceEvent("启动",(repeat?"自动连打 金之间 四人南":click?"自动打本场":"仅观察")+" 模型="+modelChoice.Text);
         nextSearch=DateTime.MinValue;timer.Interval=200;status.Text="正在查找雀魂窗口…";timer.Start();

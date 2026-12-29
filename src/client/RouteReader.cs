@@ -5,7 +5,7 @@ using System.IO;
 using System.Reflection;
 
 namespace RiichiDesk {
-public enum RoutePage { Unknown, Lobby, Ranked, Gold, Waiting, RankResult, Rewards }
+public enum RoutePage { Unknown, Lobby, Ranked, Gold, Waiting, RankResult, Rewards, RewardPopup, Transition }
 
 public static class RouteReader {
     // Normalized luminance descriptors only. No user IDs, portraits or counters.
@@ -62,10 +62,38 @@ public static class RouteReader {
     static bool Gold(Color c){return c.R>185&&c.G>126&&c.G>c.B+42;}
     static bool Blue(Color c){return c.B>50&&c.B>c.R+25&&c.R<100;}
     static bool Green(Color c){return c.G>145&&c.G>c.R+40&&c.G>c.B+24;}
+    // This is the empty right end of the translucent strip, away from
+    // reward icons, labels, progress bars, and both bottom buttons.
+    const int BlankX=1520,BlankY=445;
+    static bool Divider(Bitmap b,Rectangle v,int y){
+        int middle=v.Top+y*v.Height/1080;
+        int range=Math.Max(3,v.Height/135);
+        for(int row=middle-range;row<=middle+range;row++){
+            int hits=0;
+            for(int i=1;i<16;i++){
+                var c=b.GetPixel(v.Left+v.Width*i/16,row);
+                if(c.R>103&&c.G>92&&c.R>=c.G&&c.R-c.G<32&&c.G-c.B>23)hits++;
+            }
+            if(hits>=12)return true;
+        }
+        return false;
+    }
+    static bool Blank(Bitmap b,Rectangle v){
+        return Coverage(b,v,BlankX-30,BlankY-20,60,40,
+            c=>c.R<70&&c.G<70&&c.B<86&&c.B>=c.R)==1;
+    }
     public static RoutePage Read(Bitmap b) {
         var v=ButtonReader.Viewport(b.Size);
         if(v.Width<750)return RoutePage.Unknown;
-        if(Coverage(b,v,1628,957,229,64,Gold)>.54&&labels["end"].Matches(b,v,.72)&&labels["ok"].Matches(b,v,.73)){
+        bool button=Coverage(b,v,1628,957,229,64,Gold)>.54;
+        bool title=Coverage(b,v,810,209,329,82,Gold)>.08&&labels["gain"].Matches(b,v,.70);
+        if((button||title)&&labels["end"].Matches(b,v,.72)){
+            if(title){
+                // Do not click through a fading overlay into a new page.
+                if(button||!Divider(b,v,329)||!Divider(b,v,733)||!Blank(b,v))return RoutePage.Transition;
+                return RoutePage.RewardPopup;
+            }
+            if(!labels["ok"].Matches(b,v,.73))return RoutePage.Transition;
             bool other=Coverage(b,v,1344,960,236,60,Blue)>.46&&labels["again"].Matches(b,v,.70);
             return other||labels["reward"].Matches(b,v,.69)?RoutePage.Rewards:RoutePage.RankResult;
         }
@@ -89,6 +117,7 @@ public static class RouteReader {
             case RoutePage.Lobby:y=316;break;
             case RoutePage.Ranked:y=731;break;
             case RoutePage.Gold:y=563;break;
+            case RoutePage.RewardPopup:x=BlankX;y=BlankY;break;
             case RoutePage.RankResult:case RoutePage.Rewards:x=1743;y=990;break;
             default:return Rectangle.Empty;
         }
