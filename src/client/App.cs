@@ -11,7 +11,7 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion(RiichiDesk.Release.Version)]
 
 namespace RiichiDesk {
-internal static class Release { public const string Version="1.0.0"; }
+internal static class Release { public const string Version="1.1.0"; }
 sealed class TableHint : Form {
     public TableHint(){
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
@@ -160,7 +160,7 @@ public class Desk : Form {
         if(running||!current.Valid||!current.Waiting)return;
         int id=pick.SelectedIndex;
         if(current.Known[Tiles.Base(id)]>=4){status.Text="已见四张同种牌，请选择其他摸牌。";return;}
-        var f=new Frame{SeatWind=current.SeatWind,RoundWind=current.RoundWind,Meld=current.Meld,Groups=current.Groups,Rivers=current.Rivers,PastRiver=current.PastRiver,
+        var f=new Frame{ObservedWall=current.ObservedWall<0?-1:Math.Max(0,current.ObservedWall-1),SeatWind=current.SeatWind,RoundWind=current.RoundWind,Meld=current.Meld,Groups=current.Groups,Rivers=current.Rivers,PastRiver=current.PastRiver,
             OpponentGroups=current.OpponentGroups,Riichi=current.Riichi,PassedAfterRiichi=current.PassedAfterRiichi,EarlierDiscards=current.EarlierDiscards,Indicators=current.Indicators,FlashDora=current.FlashDora,FullPanel=current.FullPanel};f.Row.AddRange(current.Row);f.Row.Add(new HandTile{Id=id,Margin=1});
         ShowFrame(f,"模拟摸牌  ·  摸入"+Tiles.Name(id),null);
         status.Text="模拟结果。点击「载入示例」或「导入截图」可重新选择摸牌。";
@@ -197,7 +197,7 @@ public class Desk : Form {
                 if(best.NextOuts>0)detail.Text+=" 进到一向听后平均约 "+best.NextOuts.ToString("F1")+" 枚进张。";
                 if(best.KeepsSafeTile)detail.Text="切后"+Distance(best.Distance)+"，有效进张 "+best.Outs+" 枚。进攻估值接近，保留副露对手打过的安全牌。";
                 if(best.PreferDama)detail.Text+=" 建议默听，估计最低荣和 "+best.MinimumDamaRon+" 点。";
-                if(best.DrawTenpaiCredit>0)detail.Text="预计最后一切，保留听牌。流局时比未听至少多 2500 点。";
+                if(best.DrawTenpaiCredit>0)detail.Text+=" 余牌 "+f.EstimatedWall+" 张。已计入流局听牌收益，估值 "+best.DrawTenpaiCredit+" 点。";
                 detail.Text+=YakuNote(best);
                 foreach(var a in choices)AddRow(Tiles.Name(a.Tile),a);
             }
@@ -215,11 +215,12 @@ public class Desk : Form {
             estimate&&(choices.Any(c=>c.ExpectedLoss>0)||current.Riichi.Skip(1).Any(r=>r))?a.ExpectedLoss.ToString("F0"):"—",estimate?a.Adjusted.ToString("F0"):"—",Names(a.Draws)});
         row.ToolTipText=Names(a.Draws)+YakuNote(a);
         if(estimate&&(a.ExpectedLoss>0||current.Riichi.Skip(1).Any(r=>r)))row.ToolTipText+="　本切估计放铳率 "+a.DealInChance.ToString("P1");
+        if(a.FirstWinCredit>0)row.ToolTipText+="　抢先和牌可少付对手自摸，估值 +"+a.FirstWinCredit.ToString("F0")+" 点";
         if(a.DeclarationCost>0)row.ToolTipText+="　追立时的立直棒及后续摸切估损 "+a.DeclarationCost.ToString("F0")+" 点";
         if(a.NextOuts>0)row.ToolTipText+="　一向听平均进张 "+a.NextOuts.ToString("F1")+" 枚";
         if(a.UpgradeOuts>0)row.ToolTipText+="　未进张时，改良后平均多 "+a.UpgradeOuts.ToString("F1")+" 枚有效牌";
         if(a.PreferDama)row.ToolTipText+="　默听最低荣和 "+a.MinimumDamaRon+" 点";
-        if(a.DrawTenpaiCredit>0)row.ToolTipText+="　流局听牌相对未听 +"+a.DrawTenpaiCredit+" 点";
+        if(a.DrawTenpaiCredit>0)row.ToolTipText+="　预计流局听牌收益 +"+a.DrawTenpaiCredit+" 点";
         if(table.Items.Count==0)row.BackColor=Color.FromArgb(235,245,235);table.Items.Add(row);
     }
     void PaintTiles(Frame f,Bitmap original,int selected){

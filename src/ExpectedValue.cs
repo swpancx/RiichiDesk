@@ -143,6 +143,7 @@ public partial class Strategy {
         return improvements>=2*waits.Outs?options:null;
     }
     Return ReadyValue(Frame f,int[] c,int[] known,Choice waits,int pool,int turns,int red,HashSet<int> discarded,bool compareDeclaration=false){
+        waits.PreferDama=f.Closed&&!f.Riichi[0]&&f.LateDama;
         if(turns<=0||pool==0)return new Return();
         bool furiten=Furiten(c,known,f.Open,waits,discarded);
         bool canDeclare=f.Closed&&(f.Riichi[0]||f.MayDeclare);
@@ -153,8 +154,8 @@ public partial class Strategy {
                 c[w]++;minimum=Math.Min(minimum,WinValue(f,c,w,red,false,false,false));c[w]--;
             }
             waits.MinimumDamaRon=minimum;
-            upgrades=DamaImprovements(f,c,known,waits,discarded,red,pool,turns);
-            waits.PreferDama=KeepDama(f,waits)||upgrades!=null;
+            if(!waits.PreferDama)upgrades=DamaImprovements(f,c,known,waits,discarded,red,pool,turns);
+            waits.PreferDama=waits.PreferDama||KeepDama(f,waits)||upgrades!=null;
         }
         bool declare=canDeclare&&!waits.PreferDama;
         // Each cycle models one own draw and one effective random opponent
@@ -220,7 +221,10 @@ public partial class Strategy {
                     if(!furiten)r+=share*(WinValue(f,c,w,red+extra,false,false,true)-baseRon);
                 }
             }
-            c[w]--;if(t>0){self+=copies;selfPoints+=copies*t;}if(r>0){ron+=copies;ronPoints+=copies*r;}
+            c[w]--;if(t>0){self+=copies;selfPoints+=copies*t;}if(r>0){
+                double offered=copies/(1+.75*f.Bonus(w));
+                ron+=offered;ronPoints+=offered*r;
+            }
         }
         pr=ron/pool;
         return new Return{Chance=pr+(1-pr)*self/pool,Points=(ronPoints+(1-pr)*selfPoints)/pool};
@@ -236,8 +240,83 @@ public partial class Strategy {
     static bool DropsRed(int cut,int[] remaining,int mask){
         return cut<27&&cut%9==4&&remaining[cut]==0&&(mask&(1<<(cut/9)))!=0;
     }
+    // Price a real open-hand advance on a discard. The next wait must
+    // survive a legal first discard and still have a scoring route.
+    Return CalledWait(Frame f,int[] c,int[] known,int draw,int lo,bool pon,int red,int mask,int pool,HashSet<int> discarded,List<KeyValuePair<int,double>> optional){
+        int[] used=pon?new[]{draw,draw}:Enumerable.Range(lo,3).Where(i=>i!=draw).ToArray();
+        if(pon?c[draw]<2:used.Any(i=>c[i]==0))return new Return();
+        var group=new TileGroup{Called=draw,Ids=used.Concat(new[]{draw}).ToArray()};
+        var after=new Frame{SeatWind=f.SeatWind,RoundWind=f.RoundWind,ObservedWall=f.EstimatedWall,
+            Indicators=f.Indicators,FullPanel=f.FullPanel,FlashDora=f.FlashDora,
+            Meld=f.Meld.Concat(group.Ids).ToArray(),Groups=f.Groups.Concat(new[]{group}).ToList()};
+        foreach(int i in used)c[i]--;
+        foreach(int i in used)if(i<27&&i%9==4&&c[i]==0)mask&=~(1<<(i/9));
+        var best=new Return();
+        for(int cut=0;cut<34;cut++)if(c[cut]>0&&!group.Forbids(cut)){
+            c[cut]--;
+            if(Shanten(c,after.Open)==0){
+                var waits=Evaluate13(c,known,after.Open);
+                bool added=discarded.Add(cut);
+                var value=ForecastWait(after,c,known,waits,pool-1,red-(DropsRed(cut,c,mask)?1:0),discarded,optional,mask);
+                if(added)discarded.Remove(cut);
+                if(value.Points>best.Points)best=value;
+            }
+            c[cut]++;
+        }
+        foreach(int i in used)c[i]++;
+        return best;
+    }
+    // When a surplus single dora is the reason for a high-value forecast,
+    // discount just its marginal han until a subsequent draw commits the tile.
+    // Actual tenpai, winning payments and independent yaku use full value.
+    Return ForecastWait(Frame f,int[] c,int[] known,Choice waits,int pool,int red,HashSet<int> discarded,
+                        List<KeyValuePair<int,double>> optional,int redMask){
+        var full=ReadyValue(f,c,known,waits,pool,1,red,discarded);
+        if(full.Points==0||optional.Count==0)return full;
+        double discount=0;
+        foreach(var entry in optional){
+            int id=entry.Key;
+            if(c[id]==0)continue;
+            int han=f.Bonus(id)+(id<27&&id%9==4&&(redMask&(1<<(id/9)))!=0?1:0);
+            var ordinary=ReadyValue(f,c,known,waits,pool,1,red-han,discarded);
+            discount+=(1-entry.Value)*Math.Max(0,full.Points-ordinary.Points);
+        }
+        full.Points=Math.Max(0,full.Points-discount);
+        return full;
+    }
+    List<KeyValuePair<int,double>> OptionalBonus(Frame f,int[] c,int[] known,int pool,int turns,int mask,int distance){
+        var result=new List<KeyValuePair<int,double>>();
+        for(int id=0;id<34;id++){
+            if(c[id]!=1||f.Bonus(id)==0&&!(id<27&&id%9==4&&(mask&(1<<(id/9)))!=0))continue;
+            double keep=Retention(id,c,known,pool,turns);
+            if(keep>=1)continue;
+            c[id]--;bool spare=Shanten(c,f.Open)==distance;c[id]++;
+            if(spare)result.Add(new KeyValuePair<int,double>(id,keep));
+        }
+        return result;
+    }
     Return OneAway(Frame f,int[] c,int[] known,Choice a,int pool,int turns,int red,HashSet<int> discarded,int redMask,Return[] horizons=null){
         var result=new Return();if(pool<2||turns<2||a.Outs==0)return result;
+        // One effective opponent discard per cycle, split equally by seat.
+        // Chi is available only from the preceding seat. Pon is available from all three.
+        var optional=OptionalBonus(f,c,known,pool,turns,redMask,a.Distance);
+        bool simpleRoute=f.Meld.All(id=>!Outside(Tiles.Base(id)))&&Ends.Sum(id=>c[id])<=1;
+        bool exposedThreat=f.OpponentGroups.Where(g=>g.Called>=0).GroupBy(g=>g.Seat).Any(g=>g.Count()>=2);
+        bool allowCalls=f.Open<4&&!f.Riichi.Any(v=>v)&&!exposedThreat&&(EstablishedOpenYaku(f,c)||simpleRoute);
+        var callSum=new Return();double callRate=0;
+        if(allowCalls)foreach(int draw in a.Draws){
+            int copies=4-known[draw];known[draw]++;
+            var pon=CalledWait(f,c,known,draw,0,true,red,redMask,pool,discarded,optional);
+            var previous=pon;
+            if(draw<27)for(int lo=Math.Max(draw-draw%9,draw-2);lo<=Math.Min(draw-draw%9+6,draw);lo++){
+                var chi=CalledWait(f,c,known,draw,lo,false,red,redMask,pool,discarded,optional);
+                if(chi.Points>previous.Points)previous=chi;
+            }
+            known[draw]--;
+            double weight=copies/(3.0*pool*(1+.75*f.Bonus(draw)));
+            if(pon.Chance>0){callRate+=2*weight;callSum.Add(pon,2*weight);}
+            if(previous.Chance>0){callRate+=weight;callSum.Add(previous,weight);}
+        }
         foreach(int draw in a.Draws){
             int copies=4-known[draw];known[draw]++;c[draw]++;
             var best=new Return[turns];
@@ -248,7 +327,7 @@ public partial class Strategy {
                     bool added=discarded.Add(cut);
                     bool losesRed=DropsRed(cut,c,redMask);
                     int keptRed=red-(losesRed?1:0);
-                    var one=ReadyValue(f,c,known,waits,pool-1,1,keptRed,discarded);
+                    var one=ForecastWait(f,c,known,waits,pool-1,keptRed,discarded,optional,redMask);
                     for(int t=1;t<turns&&one.Chance>0;t++){
                         var r=new Return();r.Add(one,(1-Math.Pow(1-one.Chance,t))/one.Chance);
                         if(r.Points>best[t].Points)best[t]=r;
@@ -259,11 +338,24 @@ public partial class Strategy {
             }
             c[draw]--;known[draw]--;
             for(int h=horizons==null?turns:2;h<=turns;h++){
-                double weight=(double)copies/pool;
+                double weight=(1-callRate)*copies/pool;
                 for(int left=h-1;left>0;left--){
                     if(h==turns)result.Add(best[left],weight);
                     if(horizons!=null)horizons[h].Add(best[left],weight);
-                    weight*=1-(double)a.Outs/pool;
+                    weight*=(1-callRate)*(1-(double)a.Outs/pool);
+                }
+            }
+        }
+        if(callRate>0){
+            // Discard opportunities and our own draw compete for the first advance.
+            var cycle=new Return{Chance=callSum.Chance/callRate,Points=callSum.Points/callRate};
+            for(int h=horizons==null?turns:2;h<=turns;h++){
+                double weight=callRate;
+                for(int left=h-1;left>0;left--){
+                    var continuation=RepeatCycle(cycle,left);
+                    if(h==turns)result.Add(continuation,weight);
+                    if(horizons!=null)horizons[h].Add(continuation,weight);
+                    weight*=(1-callRate)*(1-(double)a.Outs/pool);
                 }
             }
         }
@@ -373,19 +465,25 @@ public partial class Strategy {
         }
         return Math.Max(ordinary,best);
     }
-    // Retained dora only scores if its tile survives into the final hand.
-    // For a loose terminal, price the actual live draws that connect it.
-    static double RetainedTerminal(int i,int[] c,int[] known,int pool,int turns){
-        if(c[i]>=3)return 1;
-        int step=i%9==0?1:-1,near=i+step,far=i+2*step;
-        if(c[near]>0&&c[far]>0)return 1;
-        int same=Math.Max(0,4-known[i]);
-        if(c[i]==2)return .70+.30*(1-Math.Pow(1-(double)same/pool,turns));
-        int a=Math.Max(0,4-known[near]),b=Math.Max(0,4-known[far]);
-        int good=same+(c[near]>0?b:0)+(c[far]>0?a:0);
-        double keep=1-Math.Pow(1-Math.Min(1,(double)good/pool),turns);
-        if(c[near]+c[far]==0)keep+=(1-keep)*(1-Math.Pow(1-(double)a/pool,turns))*(1-Math.Pow(1-(double)b/pool,turns));
-        return keep;
+    // A dora earns its full han when used. On a distant route only a pair,
+    // triplet or complete sequence can count on keeping it without another draw.
+    static double Retention(int id,int[] hand,int[] known,int pool,int turns){
+        if(hand[id]>=2)return 1;
+        double pair=1-Math.Pow(1-(double)Math.Max(0,4-known[id])/pool,turns);
+        if(id>=27)return pair;
+        int start=id-id%9;
+        double sequence=0;
+        for(int lo=Math.Max(start,id-2);lo<=Math.Min(start+6,id);lo++){
+            double chance=1;
+            for(int t=lo;t<lo+3;t++)if(t!=id&&hand[t]==0)
+                chance*=1-Math.Pow(1-(double)Math.Max(0,4-known[t])/pool,turns);
+            sequence=Math.Max(sequence,chance);
+        }
+        return pair+(1-pair)*sequence;
+    }
+    static double ProjectedPayment(int han,double bonus,bool dealer){
+        int full=(int)bonus;double extra=bonus-full;
+        return (1-extra)*Payment(han+full,30,false,dealer)+extra*Payment(han+full+1,30,false,dealer);
     }
     Return OpenDevelopment(Frame f,int[] c,int[] known,Choice a,int pool,int turns,int red,int redMask,HashSet<int> discarded,Return ordinary){
         if(f.Closed||HasHonorSet(f,c))return ordinary;
@@ -431,7 +529,7 @@ public partial class Strategy {
             if(bonus==0)continue;
             int held=c[i];c[i]=0;int useful=Math.Min(held,Math.Max(0,OpenYakuDistance(f,c,known)-legal));c[i]=held;
             double share=(double)useful/held;
-            if(i<27&&Outside(i))share*=RetainedTerminal(i,c,known,pool,turns);
+            share*=Retention(i,c,known,pool,turns);
             kept+=bonus*share;
         }
         int low=(int)kept;double part=kept-low;
@@ -487,7 +585,7 @@ public partial class Strategy {
     static bool DeepForecast(Frame f,int distance,int turns){
         return distance==3&&turns>6&&f.Open==0&&!f.Riichi.Skip(1).Any(r=>r);
     }
-    Return Distant(Frame f,int[] c,int[] known,Choice a,int pool,int turns,int red){
+    Return Distant(Frame f,int[] c,int[] known,Choice a,int pool,int turns,int initialCut){
         if(turns<=a.Distance||a.Outs==0)return new Return();
         bool modelThree=DeepForecast(f,a.Distance,turns);
         double third=12,winning=8;
@@ -519,29 +617,31 @@ public partial class Strategy {
         if(Enumerable.Range(0,34).All(i=>!Outside(i)||all[i]==0))han++;
         int legal=f.Closed?a.Distance:OpenYakuDistance(f,c,known);
         double chance=p.Last()*(han==0?.70*Math.Pow(.22,Math.Max(0,legal-a.Distance)):1);
-        int bonus=red;for(int i=0;i<34;i++)bonus+=all[i]*f.Bonus(i);
-        int scoringHan=Math.Max(1,han)+bonus;
-        double points=Payment(scoringHan,30,false,f.SeatWind==27);
-        for(int i=0;i<34;i++)if(c[i]>0&&Outside(i)&&f.Bonus(i)>0){
-            // A terminal discarded on every closest all-simple route is worth
-            // less even when two or three copies are currently in the hand.
-            double keep=i<27?RetainedTerminal(i,c,known,pool,turns):c[i]>=2?1:
-                1-Math.Pow(1-(double)Math.Max(0,4-known[i])/pool,turns);
-            if(!f.Closed&&han==0){
-                int saved=c[i];c[i]=0;
+        int scoringHan=Math.Max(1,han);
+        double bonus=f.Meld.Sum(id=>f.Bonus(id));
+        int mask=ConcealedReds(f,initialCut);
+        for(int i=0;i<34;i++)if(c[i]>0){
+            int held=c[i]*f.Bonus(i)+(i<27&&i%9==4&&(mask&(1<<(i/9)))!=0?1:0);
+            if(held==0)continue;
+            double keep=Retention(i,c,known,pool,turns);
+            // An interior dora in a live block is already contributing to the
+            // distant route. Only discount it as surplus if that support is absent.
+            if(i<27&&!Outside(i)&&ShapeLost(i,c,known)>0)keep=1;
+            if(!f.Closed&&han==0&&Outside(i)){
+                int count=c[i];c[i]=0;
                 if(OpenYakuDistance(f,c,known)==legal)keep*=.20;
-                c[i]=saved;
+                c[i]=count;
             }
-            points-=(1-keep)*(Payment(scoringHan,30,false,f.SeatWind==27)-
-                Payment(scoringHan-c[i]*f.Bonus(i),30,false,f.SeatWind==27));
+            bonus+=keep*held;
         }
-        points=Math.Max(Payment(Math.Max(1,han),30,false,f.SeatWind==27),points);
+        bool dealer=f.SeatWind==27;
+        double basePoints=ProjectedPayment(scoringHan,bonus,dealer),points=basePoints;
         foreach(int draw in a.Draws.Where(i=>f.Bonus(i)>0))
-            points+=(double)(4-known[draw])/a.Outs*(Payment(scoringHan+f.Bonus(draw),30,false,f.SeatWind==27)-Payment(scoringHan,30,false,f.SeatWind==27));
+            points+=(double)(4-known[draw])/a.Outs*(ProjectedPayment(scoringHan,bonus+f.Bonus(draw),dealer)-basePoints);
         for(int d=0;d<27;d++)if(f.Bonus(d)>0&&!a.Draws.Contains(d)&&known[d]<4){
             double pick=1-Math.Pow(1-(double)(4-known[d])/pool,turns);
             points+=pick*DoraConnection(c,d,known,pool,turns)*
-                (Payment(scoringHan+f.Bonus(d),30,false,f.SeatWind==27)-Payment(scoringHan,30,false,f.SeatWind==27));
+                (ProjectedPayment(scoringHan,bonus+f.Bonus(d),dealer)-basePoints);
         }
         for(int i=27;i<34;i++)if(c[i]>0&&c[i]<3&&f.HonorHan(i)>0&&4-known[i]>=3-c[i]){
             // A singleton must first be paired on our own draw. Only then
@@ -555,7 +655,7 @@ public partial class Strategy {
                     miss*=1-first;
                 }
             }
-            points+=pick*(Payment(scoringHan+f.HonorHan(i),30,false,f.SeatWind==27)-Payment(scoringHan,30,false,f.SeatWind==27));
+            points+=pick*(ProjectedPayment(scoringHan+f.HonorHan(i),bonus,dealer)-basePoints);
         }
         int outside=Ends.Sum(i=>c[i]);
         if(a.Distance==2&&outside>0&&outside<=a.Distance&&f.Meld.All(id=>!Outside(Tiles.Base(id)))){
@@ -574,16 +674,50 @@ public partial class Strategy {
                     }
                     share=Math.Min(1,paths/(a.Outs*a.NextOuts));
                 }
-                int keptBonus=bonus-Ends.Sum(i=>c[i]*f.Bonus(i));
-                double tanyao=Payment(han+1+keptBonus,30,false,f.SeatWind==27);
+                double keptBonus=Math.Max(0,bonus-Ends.Where(i=>c[i]>0).Sum(i=>Retention(i,c,known,pool,turns)*c[i]*f.Bonus(i)));
+                double tanyao=ProjectedPayment(han+1,keptBonus,dealer);
                 points+=Math.Max(0,tanyao-points)*share;
             }
         }
         return new Return{Chance=chance,Points=chance*points};
     }
     internal static int ForecastTurns(Frame f,int distance){
-        int remaining=Math.Max(0,(73-f.RiverIds.Length-f.ExposedIds.Length/3-f.Open)/4);
+        int remaining=f.ObservedWall>=0?Math.Max(0,(f.ObservedWall+(f.Waiting?3:0))/4):Math.Max(0,(73-f.RiverIds.Length-f.ExposedIds.Length/3-f.Open)/4);
         return Math.Min(f.Closed&&distance>=3?12:6,remaining);
+    }
+    // A quicker win also avoids a possible payment on another player's tsumo.
+    // Budget half a mangan tsumo share, tapered away in the last four draws.
+    static double FirstWinCredit(Frame f,double chance){
+        if(f.SeatWind<27)return 0;
+        return chance*(f.SeatWind==27?2000:1000)*Math.Min(1,Math.Max(0,f.EstimatedWall)/16.0);
+    }
+    int DrawCredit(Frame f,int[] c,Choice a,int[] known,int pool,int turns,double winChance){
+        if(!f.NearDraw)return 0;
+        int wall=f.EstimatedWall;
+        if(wall==0&&!f.LastDiscard(known)&&!f.Waiting)return 0;
+        double ready=0;
+        if(a.Distance==0){
+            bool legal=a.Outs>0;
+            if(!legal){
+                var exposed=Tiles.Counts(f.Meld);
+                for(int id=0;id<34&&!legal;id++)if(c[id]+exposed[id]<4){
+                    c[id]++;legal=Shanten(c,f.Open)<0;c[id]--;
+                }
+            }
+            ready=legal?1:0;
+        }else if(turns>=a.Distance&&pool>0&&a.Outs>0){
+            // Estimate reaching tenpai by the draw, before pricing ron or tsumo.
+            var progress=new double[a.Distance+1];progress[0]=1;
+            for(int t=0;t<turns;t++)for(int step=a.Distance-1;step>=0;step--){
+                double outs=step==0?a.Outs:step==1&&a.NextOuts>0?a.NextOuts:12;
+                double advance=progress[step]*Math.Min(1,outs/Math.Max(1,pool-step));
+                progress[step]-=advance;progress[step+1]+=advance;
+            }
+            ready=progress[a.Distance];
+        }
+        // Interpolate the late-round settlement objective. A win ends the hand.
+        double settlement=Math.Pow(1-wall/20.0,2);
+        return (int)Math.Round(2500*settlement*Math.Max(0,ready-winChance));
     }
     void Estimate(Frame f,List<Choice> choices,int? forecast){
         int[] known=f.Known,c=Tiles.Counts(f.Ids);int pool=known.Sum(n=>Math.Max(0,4-n));
@@ -597,7 +731,7 @@ public partial class Strategy {
             if(a.Distance==nearest&&(nearest==2&&turns>2||DeepForecast(f,nearest,turns)))
                 a.UpgradeOuts=UpgradeAfterMiss(f,c,known,a,pool,ConcealedReds(f,a.Tile));
             var r=pool==0?new Return():a.Distance==0?ReadyValue(f,c,known,a,pool,turns,red,discarded,true):
-                a.Distance==1?OneAway(f,c,known,a,pool,turns,red,discarded,ConcealedReds(f,a.Tile)):Distant(f,c,known,a,pool,turns,red);
+                a.Distance==1?OneAway(f,c,known,a,pool,turns,red,discarded,ConcealedReds(f,a.Tile)):Distant(f,c,known,a,pool,turns,a.Tile);
             if(a.Distance==1)r=WithStandardRoute(f,c,known,a,pool,turns,red,discarded,ConcealedReds(f,a.Tile),r);
             r=OpenDevelopment(f,c,known,a,pool,turns,red,ConcealedReds(f,a.Tile),discarded,r);
             // The deeper forecast already counts the suited connections
@@ -608,18 +742,9 @@ public partial class Strategy {
                 double keep=Math.Max(.80,1-option*.65);
                 r.Points*=keep;r.Chance*=keep;
             }
-            // Keeping tenpai instead of noten swings at least 2500 points
-            // conditional on an exhaustive draw, even if the waits are dead.
-            if(lastDiscard&&a.Distance==0){
-                var own=Tiles.Counts(f.Meld);
-                bool legal=a.Outs>0;
-                for(int i=0;i<34&&!legal;i++)if(own[i]+c[i]<4){
-                    c[i]++;legal=Shanten(c,f.Open)<0;c[i]--;
-                }
-                if(legal)a.DrawTenpaiCredit=2500;
-            }
+            a.DrawTenpaiCredit=DrawCredit(f,c,a,known,pool,turns,r.Chance);
             if(added)discarded.Remove(cut);c[cut]++;
-            a.WinChance=r.Chance;a.Expected=r.Points;a.WinPoints=r.Chance>0?r.Points/r.Chance:0;
+            a.FirstWinCredit=FirstWinCredit(f,r.Chance);a.WinChance=r.Chance;a.Expected=r.Points;a.WinPoints=r.Chance>0?r.Points/r.Chance:0;
         }
     }
     public double WaitExpectation(Frame f,bool replacement=false){return WaitExpectation(f,replacement,null);}
@@ -630,7 +755,8 @@ public partial class Strategy {
         int turns=forecast??ForecastTurns(f,a.Distance);
         var discards=new HashSet<int>(f.EarlierDiscards.Concat(f.Rivers).Where(t=>t.Seat==0).Select(t=>Tiles.Base(t.Id)));
         if(a.Distance==0){
-            double ordinary=ReadyValue(f,c,known,a,pool,turns,red,discards,true).Points-a.DeclarationCost;
+            var readyValue=ReadyValue(f,c,known,a,pool,turns,red,discards,true);
+            double ordinary=readyValue.Points+FirstWinCredit(f,readyValue.Chance)-a.DeclarationCost+DrawCredit(f,c,a,known,pool,turns,readyValue.Chance);
             if(!replacement)return ordinary;
             double points=0;int winners=0;
             foreach(int tile in a.Draws){
@@ -638,18 +764,20 @@ public partial class Strategy {
                 if(value<=0)continue;
                 int copies=Math.Max(0,4-known[tile]);winners+=copies;points+=(double)copies*value/pool;
             }
-            return points+(1.0-(double)winners/pool)*ordinary;
+            return points+FirstWinCredit(f,(double)winners/pool)+(1.0-(double)winners/pool)*ordinary;
         }
         if(replacement)turns++;
         if(a.Distance==1){
             int mask=ConcealedReds(f,-1);
             var direct=OneAway(f,c,known,a,pool,turns,red,discards,mask);
             var result=WithStandardRoute(f,c,known,a,pool,turns,red,discards,mask,direct);
-            return OpenDevelopment(f,c,known,a,pool,turns,red,mask,discards,result).Points;
+            result=OpenDevelopment(f,c,known,a,pool,turns,red,mask,discards,result);
+            return result.Points+FirstWinCredit(f,result.Chance)+DrawCredit(f,c,a,known,pool,turns,result.Chance);
         }
         if(a.Distance==2&&turns>2||DeepForecast(f,a.Distance,turns))
             a.UpgradeOuts=UpgradeAfterMiss(f,c,known,a,pool,ConcealedReds(f,-1));
-        return OpenDevelopment(f,c,known,a,pool,turns,red,ConcealedReds(f,-1),discards,Distant(f,c,known,a,pool,turns,red)).Points;
+        var distant=OpenDevelopment(f,c,known,a,pool,turns,red,ConcealedReds(f,-1),discards,Distant(f,c,known,a,pool,turns,-1));
+        return distant.Points+FirstWinCredit(f,distant.Chance)+DrawCredit(f,c,a,known,pool,turns,distant.Chance);
     }
 }
 }

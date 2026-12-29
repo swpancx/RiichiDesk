@@ -289,6 +289,13 @@ public partial class Vision {
                 var rot=orientations[seat];
                 if(sideways)rot=(RotateFlipType)(((int)rot+1)%4);
                 var tile=SurfaceTile(p,surface,rot);
+                if(side&&(!tile.Accepted||tile.Id<9&&tile.Error>.035)){
+                    using(var flat=FlatFace(p,surface,rot))
+                    using(var normal=new Bitmap(flat,48,64)){
+                        var candidate=Match(normal,new Rectangle(Point.Empty,normal.Size),true,true,H,false,true);
+                        if(candidate.Accepted&&candidate.Error<.12&&(!tile.Accepted||candidate.Error+.025<tile.Error)&&(candidate.Id==1||candidate.Id==3))tile=candidate;
+                    }
+                }
                 if(sideways&&!tile.Accepted)tile=SurfaceTile(p,surface,(RotateFlipType)(((int)rot+2)%4));
                 // A turned river tile locates the declaring seat even when
                 // the customized deposit stick has a thin, coloured body.
@@ -338,6 +345,21 @@ public partial class Vision {
         }
         return seen;
     }
+    // This animated deposit has a red cap and base around a white centre.
+    // Its position is outside the score display and the active-turn light.
+    static bool RedWhiteDeposit(Rectangle view,Pixels p,int seat){
+        double[] cx={.500,.423,.500,.578},cy={.485,.395,.299,.395};
+        int x=view.Left+(int)(view.Width*cx[seat]),y=view.Top+(int)(view.Height*cy[seat]);
+        int[] bands={-12,-4,0,9,12},counts=new int[bands.Length];
+        for(int row=0;row<bands.Length;row++)for(int col=-5;col<=5;col++){
+            int u=(int)Math.Round(view.Width*col*.0015),v=(int)Math.Round(view.Width*bands[row]*.001);
+            int k=(y+v)*p.Stride+3*(x+u),b=p.Data[k],g=p.Data[k+1],r=p.Data[k+2];
+            bool white=Math.Min(r,Math.Min(g,b))>165&&Math.Max(r,Math.Max(g,b))-Math.Min(r,Math.Min(g,b))<60;
+            bool red=r>120&&r>g+70&&g<b+50&&r>b+65;
+            if(row==1||row==2?white:red)counts[row]++;
+        }
+        return counts[0]>=6&&counts[1]+counts[2]>=12&&counts[3]>=6&&counts[4]>=7;
+    }
     static bool ColoredStick(Rectangle view,Pixels p,int seat){
         double[] cx={.498,.428,.498,.569},cy={.477,.400,.314,.402};
         bool vertical=seat%2==1;
@@ -377,6 +399,57 @@ public partial class Vision {
     static bool Cyan(Pixels p,int x,int y){
         int k=y*p.Stride+x*3,r=p.Data[k+2],g=p.Data[k+1],b=p.Data[k];
         return g>110&&g-r>48&&b-r>48;
+    }
+    // Ten binary sample rows per glyph, grouped by digit. Multiple profiles
+    // account for antialiasing at different client-window sizes.
+    static readonly string[][] wallPatterns={
+        new[]{"0781fc18610630330310218618c078","0781ce1861833033031821860fc030","0781fc1863063033033031061860fc","0300fc18e1863033031021861cc078","0781ce18618318338318318218607c","0780fc18e1863073031861860fc000","07c0fc38338330330330318218607c","0301fe1ce3833033031031861ce030","0781ce18e3823023023021861860fc"},
+        new[]{"3c03fe3cf3c03c03c0380380380380","3c03ff3c73c03c03c03c03c03c03c0","3803f83ff380380380380380380380","3f83ff0e70e0080080080080080080","3c03fe3ff3c03c03c03c03c03c03c0","0803f80ff080080080080080080080","0f03ff0f30c00c00c00c00c00c00c0","3c03f83ff3c73c0380380380380380","3c03ff3c73c03c0380380380380380"},
+        new[]{"0781fe3063031801c007800c0063ff","0781ce3873831800e007800e0063ff","0fc38e30330018018007000c0063ff","0301fe3873831801c007000c0063ff","0701fc3063063801c003000c00e3ff","0703ce3063071801c003800e00e3fe","1fc3cf3073031800e003800e0073ff","0301fe1863871800e003800c0063ff","0fc1fe3833833800c00700060073ff"},
+        new[]{"0781fe1871800f01803003031c6078","0f81ce1861800f01803001861fe030","0301fe3873031800f03003031870fc","0fc1c61831800f01c0300103186030","0fc1ff3831800f00f01803001031ce","07c1fe3873801c01803003831ce038","0f83fe3073001f018030030318e078","07c1871831800f018018018318707c","0001fe1871801f00f018018318707c"},
+        new[]{"0c00e00f00d80cc0c21c33ff0c00c0","0e00e00f00d80cc0c23ff1c00c0080","0c00f00d80d80c60c33ff3ff0c00c0","1c01e01f01d81cc0823ff3ff080080","0c01e00f00c80cc0c60c30c00c0080","1c01e01f019818c18c1823ff180080","1c01f01b81b81861833ff180180180","0e00e00d80cc0c60860831c0080080","0e00f00d80d80c40c33ff0c00c00c0"},
+        new[]{"1fe0060030731ef1803003031c6078","1fe1fe0020fe1ff1003001830fe030","1ff0030730731ff3003001831830fe","1fe1ff0030231ff1833003011c707c","3ff1ff0030ff1c73803001870fe010","1fe0060060761ee1803001831c6078","1fe1fe0060771ff1803001831c6038","1fe0030030331ff3003003011c6038","1fe1fe0030630ff3003003000ee07c"},
+        new[]{"0781fc1860731ff1873033021860fc","0f81cc1860721ff1873061861dc020","0f81fe3060031ff30730330218e078","0701fc1860021fe18f302186186078","1fc38e3070731ff3073033021860fc","0701cc3060031ff3873033023060fc","0fc1fe1030731ff1ff3033031031ce","0201fc38e30607330730330638e0f8","0f01fc18e0060fe3063061860fc000"},
+        new[]{"3ff3801c01c00c0060030030018018","3ff3fe1801800c0060060030038018","0023ff1801c00c0060060030030018"},
+        new[]{"07c1ce1831860fc0fe1833031860fc","0781fe3873031863863033033860fc","0781ce1861860fc1863033071ce030","0781c61831830fe0fe3033011830fc","0301fe1821820fc0fc18338318207c","0781fe1861860fc0fc1863033031ce","0301fe1863061ce1fc3022033031fe","0fc1873031861fe1fe3033033031fe","0781fc38338218c1863033031fe078"},
+        new[]{"0780ee1871833863ce1381800c607c","0781ce18738338637c1001860ee010","0780fc10630330638c37c1000840fc","0fe18738338338738733c10018307c","0301fe18630738638e3301001860fc","0fc1ce3863873863fc3101801ce078","0380fe18738330337c3001820c607c","07c1c61873033863ce1001821c6030","0780fe1871833863861fc1001860ec"},
+    };
+    static readonly int[][][] wallDigits=wallPatterns.Select(bank=>bank.Select(pattern=>
+        Enumerable.Range(0,10).Select(y=>Convert.ToInt32(pattern.Substring(3*y,3),16)).ToArray()).ToArray()).ToArray();
+    static readonly int[] bitCounts=Enumerable.Range(0,1024).Select(mask=>
+        Enumerable.Range(0,10).Count(bit=>(mask&(1<<bit))!=0)).ToArray();
+    static int ReadWall(Rectangle view,Pixels p){
+        var area=Area(view,.466,.399,.066,.033);
+        var glyphs=new List<Rectangle>();
+        int left=-1,top=area.Bottom,bottom=area.Top;
+        for(int x=area.Left;x<=area.Right;x++){
+            bool any=false;
+            if(x<area.Right)for(int y=area.Top;y<area.Bottom;y++)if(Cyan(p,x,y)){
+                top=Math.Min(top,y);bottom=Math.Max(bottom,y);any=true;
+            }
+            if(any){if(left<0)left=x;continue;}
+            if(left<0)continue;
+            glyphs.Add(new Rectangle(left,top,x-left,bottom-top+1));
+            left=-1;top=area.Bottom;bottom=area.Top;
+        }
+        if(glyphs.Count!=3||glyphs[0].Width<view.Width*.009)return -1;
+        int value=0;
+        foreach(var box in glyphs.Skip(1)){
+            if(box.Height<view.Width*.006||box.Height>view.Width*.015)return -1;
+            var rows=new int[10];
+            for(int y=0;y<10;y++)for(int x=0;x<10;x++)
+                if(Cyan(p,box.Left+(2*x+1)*box.Width/20,box.Top+(2*y+1)*box.Height/20))rows[y]|=1<<x;
+            double aspect=(double)box.Width/box.Height;
+            var errors=new int[10];
+            for(int d=0;d<10;d++){
+                errors[d]=wallDigits[d].Min(pattern=>Enumerable.Range(0,10).Sum(y=>bitCounts[pattern[y]^rows[y]]));
+                if(d==1&&aspect>.8||d!=1&&aspect<.65)errors[d]+=20;
+            }
+            var order=Enumerable.Range(0,10).OrderBy(d=>errors[d]).ToArray();
+            if(errors[order[0]]>23||errors[order[1]]-errors[order[0]]<4)return -1;
+            value=10*value+order[0];
+        }
+        return value<=69?value:-1;
     }
     static int ReadRoundWind(Rectangle view,Pixels p){
         var area=Area(view,.461,.345,.068,.057);

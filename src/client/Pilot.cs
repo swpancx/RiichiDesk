@@ -97,7 +97,7 @@ public class TablePilot {
         repaired.Buttons=f.Buttons;repaired.Rivers=f.Rivers;repaired.OpponentGroups=f.OpponentGroups;repaired.Riichi=f.Riichi;
         repaired.PassedAfterRiichi=f.PassedAfterRiichi;repaired.PastRiver=f.PastRiver;repaired.EarlierDiscards=f.EarlierDiscards;
         repaired.UnreadRiverPlaces=f.UnreadRiverPlaces;
-        repaired.SeatWind=f.SeatWind;repaired.RoundWind=f.RoundWind;repaired.Indicators=f.Indicators;repaired.FullPanel=f.FullPanel;repaired.FlashDora=f.FlashDora;repaired.PossiblePrompt=f.PossiblePrompt;return repaired;
+        repaired.ObservedWall=f.ObservedWall;repaired.SeatWind=f.SeatWind;repaired.RoundWind=f.RoundWind;repaired.Indicators=f.Indicators;repaired.FullPanel=f.FullPanel;repaired.FlashDora=f.FlashDora;repaired.PossiblePrompt=f.PossiblePrompt;return repaired;
     }
     static bool Simple(int i){return i<27&&i%9!=0&&i%9!=8;}
     int Incoming(Frame f){
@@ -162,6 +162,8 @@ public class TablePilot {
         }
         if(incoming>=0&&options.Count>0){
             int turns=Strategy.ForecastTurns(f,start);
+            if(f.NearDraw&&offeredDiscard!=null)
+                turns=Math.Min(turns,(f.EstimatedWall+4-offeredDiscard.Seat)/4);
             double pass=strategy.WaitExpectation(f,false,turns);
             if(kind!=Command.Kan){
                 var variants=new List<CallLine>();
@@ -183,7 +185,7 @@ public class TablePilot {
                 var group=new TileGroup{Called=incoming,Ids=used.ToArray()};
                 var remove=offeredDiscard??f.Rivers.FirstOrDefault(t=>t.Seat!=0&&t.Id==incoming);
                 var after=new Frame{Row=hand,Groups=f.Groups.Concat(new[]{group}).ToList(),Meld=f.Meld.Concat(used).ToArray(),
-                    SeatWind=f.SeatWind,RoundWind=f.RoundWind,Indicators=f.Indicators,FullPanel=f.FullPanel,FlashDora=f.FlashDora,OpponentGroups=f.OpponentGroups,
+                    ObservedWall=f.EstimatedWall,SeatWind=f.SeatWind,RoundWind=f.RoundWind,Indicators=f.Indicators,FullPanel=f.FullPanel,FlashDora=f.FlashDora,OpponentGroups=f.OpponentGroups,
                     Rivers=f.Rivers.Where(t=>t!=remove).ToList(),PastRiver=f.PastRiver,EarlierDiscards=f.EarlierDiscards,Riichi=f.Riichi,PassedAfterRiichi=f.PassedAfterRiichi};
                 if(!after.Valid){line.Value=0;continue;}
                 int[] retained=Tiles.Counts(after.Ids);
@@ -201,12 +203,13 @@ public class TablePilot {
                     line.Expected=strategy.WaitExpectation(after,true,ordinaryTurns)-100*exposure*(1+Math.Max(0,after.Open-2));
                 }
                 else{
-                    var cuts=strategy.Rank(after,turns).Where(a=>!group.Forbids(a.Tile)).ToList();
+                    int afterTurns=f.NearDraw?Math.Min(turns,f.EstimatedWall/4):turns;
+                    var cuts=strategy.Rank(after,afterTurns).Where(a=>!group.Forbids(a.Tile)).ToList();
                     var best=cuts.FirstOrDefault();
                     if(best==null){line.Value=0;continue;}
                     foreach(var cut in cuts.Where(a=>a.Adjusted>pass)){
                         int id=Tiles.Base(cut.Tile);retained[id]--;
-                        bool ok=CallHasRoute(after,retained,visible,cut.Distance,beforeYaku,f.Closed);
+                        bool ok=after.NearDraw&&cut.Distance<=1&&cut.Distance<start&&cut.DrawTenpaiCredit>0||CallHasRoute(after,retained,visible,cut.Distance,beforeYaku,f.Closed);
                         retained[id]++;
                         if(ok){best=cut;break;}
                     }
@@ -214,7 +217,8 @@ public class TablePilot {
                     line.Expected=best.Adjusted;
                     retained[Tiles.Base(best.Tile)]--;line.Distance=best.Distance;line.Outs=best.Outs;
                 }
-                line.UnclearYaku=!CallHasRoute(after,retained,visible,line.Distance,beforeYaku,f.Closed);
+                bool drawRoute=kind!=Command.Kan&&after.NearDraw&&line.Distance<start&&(line.Distance==0||line.Distance==1&&line.Outs>0&&after.EstimatedWall>=4);
+                line.UnclearYaku=!drawRoute&&!CallHasRoute(after,retained,visible,line.Distance,beforeYaku,f.Closed);
                 line.Value=line.Expected>pass&&!line.UnclearYaku?1:0;
             }
         }
@@ -336,7 +340,7 @@ public class TablePilot {
         bool eligible=f.Valid&&!f.Waiting&&f.Closed&&!reached;
         bool fold=eligible&&riichiHand==null&&f.Riichi.Skip(1).Any(r=>r)&&
             strategy.Shanten(Tiles.Counts(f.Ids),f.Open)==0&&Choices(f)[0].Distance>0;
-        bool unclearReach=eligible&&riichiHand==null&&passedReachHand!=f.Signature&&f.MayDeclare&&(buttons.Count==0||buttons.All(h=>h.Kind==Command.Pass))&&
+        bool unclearReach=eligible&&riichiHand==null&&passedReachHand!=f.Signature&&f.MayDeclare&&!f.LateDama&&(buttons.Count==0||buttons.All(h=>h.Kind==Command.Pass))&&
             strategy.Shanten(Tiles.Counts(f.Ids),f.Open)==0;
         if(unclearReach&&!discardLocked&&!fold){
             Hint="可切"+Tiles.Name(Choices(f).First(c=>c.Distance==0).Tile)+"听牌，未确认立直按钮，请手动确认。";return null;
@@ -407,6 +411,7 @@ public class TablePilot {
                             Hint="建议跳过立直，切"+Tiles.Name(choices[0].Tile)+"继续改良。";
                             return pass==null?null:Button(pass,f);
                         }
+                        if(f.LateDama){Hint="余牌 "+f.EstimatedWall+" 张，建议切"+Tiles.Name(choice.Tile)+"保留听牌，跳过立直。";return pass==null?null:Button(pass,f);}
                         if(!choice.PreferDama)return Button(reach,f);
                         Hint="建议默听，切"+Tiles.Name(choice.Tile)+"，估计最低荣和 "+choice.MinimumDamaRon+" 点。";
                         if(pass==null)Hint+="请确认跳过按钮。";

@@ -23,13 +23,13 @@ public static class Tiles {
 public class Choice {
     public int Index, Tile, Distance, Outs, TwoDraw;
     public int YakuDistance=-1;
-    public double WinChance,WinPoints,Expected;
+    public double WinChance,WinPoints,Expected,FirstWinCredit;
     public double NextOuts,DealInChance,ExpectedLoss,DeclarationCost;
     public double UpgradeOuts;
     public bool KeepsSafeTile;
     public bool PreferDama;
     public int MinimumDamaRon,DrawTenpaiCredit;
-    public double Adjusted {get{return (1-DealInChance)*(Expected+DrawTenpaiCredit-DeclarationCost)-ExpectedLoss;}}
+    public double Adjusted {get{return (1-DealInChance)*(Expected+FirstWinCredit+DrawTenpaiCredit-DeclarationCost)-ExpectedLoss;}}
     public List<int> Draws=new List<int>();
 }
 public partial class Strategy {
@@ -150,9 +150,9 @@ public partial class Strategy {
             for(int cut=0;cut<34;cut++)if(cut!=draw&&c[cut]>0){
                 c[cut]--;
                 int lost=bonus[cut]+(DropsRed(cut,c,redMask)?1:0);
-                bool looseTerminal=lost>bonus[draw]&&cut<27&&Outside(cut)&&c[cut]==0&&
-                    RetainedTerminal(cut,c,known,pool,6)<.5;
-                if((lost<=bonus[draw]||looseTerminal)&&Shanten(c,f.Open)==first.Distance)
+                bool looseBonus=lost>bonus[draw]&&c[cut]==0&&
+                    Retention(cut,c,known,pool,Math.Min(6,ForecastTurns(f,first.Distance)))<.5;
+                if((lost<=bonus[draw]||looseBonus)&&Shanten(c,f.Open)==first.Distance)
                     best=Math.Max(best,Evaluate13(c,known,f.Open).Outs);
                 c[cut]++;
             }
@@ -200,7 +200,7 @@ public partial class Strategy {
             var first=ranked[0];
             // Respect a wider line explicitly promoted by the multi-draw forecast.
             int minOuts=first==lead?first.Outs-2:first.Outs;
-            var tied=ranked.Where(c=>c.Distance==first.Distance&&f.Bonus(c.Tile)<=f.Bonus(first.Tile)&&
+            var tied=ranked.Where(c=>c.Distance==first.Distance&&(first.Distance==1||f.Bonus(c.Tile)<=f.Bonus(first.Tile))&&
                 (first.Distance==1?Math.Abs(c.Adjusted-first.Adjusted)<.001&&c.Outs==first.Outs:
                  first.Distance>=3&&c.Adjusted>=first.Adjusted*.95&&c.Outs>=minOuts)).ToList();
             if(tied.Count>1){
@@ -223,7 +223,8 @@ public partial class Strategy {
                     foreach(int id in candidates)risk[id]+=RonRisk(id,known,river)/3;
                 }
                 var best=tied.OrderByDescending(c=>first.Distance==1?c.UpgradeOuts+3*risk[Tiles.Base(c.Tile)]:
-                    -SpareTilePotential(f,Tiles.Base(c.Tile),hand,known)+risk[Tiles.Base(c.Tile)]).First();
+                    -SpareTilePotential(f,Tiles.Base(c.Tile),hand,known)+risk[Tiles.Base(c.Tile)])
+                    .ThenBy(c=>SpareTilePotential(f,Tiles.Base(c.Tile),hand,known)).First();
                 ranked.Remove(best);ranked.Insert(0,best);
             }
         }
@@ -386,6 +387,11 @@ public partial class Strategy {
             int flush=OpenFlushSuit(groups,discards[seat]);
             double ready=f.Riichi[seat]?1:groups.Length==4?1:groups.Length==3?.55:
                 flush>=0?.45:groups.Length==2&&shownBonus>=2?.3:0;
+            if(ready==0&&groups.Length>0&&f.EstimatedWall>=0&&f.EstimatedWall<44&&discards[seat].Count()>=7){
+                // An unconfirmed open hand can also be tenpai in mid/late play.
+                // Retain the distinction between a possible threat and a declaration.
+                ready=(groups.Length==1?.15:.25)*Math.Min(1,(44-f.EstimatedWall)/24.0);
+            }
             if(ready==0)continue;
             var river=new bool[34];
             for(int tile=0;tile<34;tile++)river[tile]=(f.PassedAfterRiichi[seat]&(1UL<<tile))!=0;
