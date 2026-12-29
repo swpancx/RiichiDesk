@@ -106,6 +106,48 @@ public partial class Vision {
                 Math.Max(c.Margin,d.Margin)>.05;
         }
     }
+    // Two whole-face matches can disagree on a character rank because
+    // they share the large lower glyph. Don't infer a rank from the pair.
+    // Match the numeral in two independent paper crops, even without glow.
+    int CheckPonCharacter(Pixels pixels,Surface face,RotateFlipType rotation,
+                          HandTile a,HandTile b,Frame f,RiverTile spot){
+        int x=Tiles.Base(a.Id),y=Tiles.Base(b.Id);
+        if(!f.PonOnly||x<0||y<0||x>=9||y>=9||Math.Max(a.Error,b.Error)>.19||
+            Math.Min(a.Error,b.Error)>.145)return -1;
+        var counts=Tiles.Counts(f.Ids);
+        using(var wide=FlatFace(pixels,face,rotation,.025))
+        using(var tight=FlatFace(pixels,face,rotation,.07))
+        using(var normal=new Bitmap(tight,48,64)){
+            var top=Match(wide,new Rectangle(Point.Empty,wide.Size),true,true,14,false,spot.Seat!=2,false,true);
+            var zoom=Match(normal,new Rectangle(Point.Empty,normal.Size),true,true,14,false,false,false,true);
+            f.RecordRecovery("碰牌数字"+spot.Seat+"["+ScoreNote(top)+","+ScoreNote(zoom)+"]");
+            int id=Tiles.Base(top.Id);
+            if(id>=0&&id<9&&id==Tiles.Base(zoom.Id)&&(x==id||y==id)&&
+                top.Accepted&&zoom.Accepted&&Math.Max(top.Error,zoom.Error)<.135&&
+                Math.Min(top.Margin,zoom.Margin)>.06&&
+                !(x!=id&&a.Accepted||y!=id&&b.Accepted)){
+                if(counts[id]>=2)return id;
+                if(!spot.Highlighted){
+                    f.NotPon.Add(spot);
+                    f.RecordRecovery("河尾数字排除"+spot.Seat+"."+id);
+                }
+                return -1;
+            }
+            // If no pair is in this suit, do not guess the exact rank.
+            // Require a large gap to every eligible pair (including red
+            // fives) in four reads. Never mark an outlined offer as old.
+            if(spot.Highlighted||counts.Take(9).Any(n=>n>=2))return -1;
+            var c=Match(wide,new Rectangle(Point.Empty,wide.Size),true,true,H,false,false,false,true);
+            var d=Match(tight,new Rectangle(Point.Empty,tight.Size),true,true,H,false,true,false,true);
+            int[] possible=Enumerable.Range(0,37).Where(t=>counts[Tiles.Base(t)]>=2).ToArray();
+            if(possible.Length>0&&new[]{a,b,c,d}.All(t=>Tiles.Base(t.Id)>=0&&Tiles.Base(t.Id)<9&&
+                t.Error<.23&&t.Scores!=null&&possible.Min(k=>t.Scores[k])-t.Error>.05)){
+                f.NotPon.Add(spot);
+                f.RecordRecovery("河尾花色排除"+spot.Seat+"["+ScoreNote(c)+","+ScoreNote(d)+"]");
+            }
+            return -1;
+        }
+    }
     // The gold outline and the face can pulse independently. Re-segment
     // dim + bright paper as one face only in a confirmed response panel.
     internal void RecheckOfferFaces(Bitmap b,Frame f){
@@ -141,7 +183,8 @@ public partial class Vision {
                     var c=Match(normalized,new Rectangle(0,0,48,64),true,true,H,false,side,false,true);
                     if((!a.Accepted||!c.Accepted||a.Id!=c.Id||Math.Min(a.Error,c.Error)>.14)&&
                        !VerifyFaint(p,face,rotation,a,c,f)){
-                        spot.Id=CheckCharacterOffer(p,face,rotation,a,c,f,spot);
+                        spot.Id=f.PonOnly?CheckPonCharacter(p,face,rotation,a,c,f,spot):
+                            CheckCharacterOffer(p,face,rotation,a,c,f,spot);
                         if(spot.Id<0)spot.Id=CheckBambooOffer(p,face,rotation,a,c,f,spot);
                         if(spot.Id<0){
                             f.RecordRecovery("河尾待定"+seat+"["+ScoreNote(a)+","+ScoreNote(c)+"]");
@@ -150,6 +193,11 @@ public partial class Vision {
                         f.RecordRecovery("花色及按钮复核"+seat+"["+ScoreNote(a)+","+ScoreNote(c)+"]>"+spot.Id);
                     }else spot.Id=Tiles.Base(a.Id);
                     if(!FitsPrompt(f,seat,spot.Id)){
+                        if(f.PonOnly&&!spot.Highlighted&&spot.Id<9)
+                            CheckPonCharacter(p,face,rotation,a,c,f,spot);
+                        if(f.PonOnly&&!spot.Highlighted&&a.Accepted&&c.Accepted&&a.Id==c.Id&&
+                            Math.Max(a.Error,c.Error)<.13&&Math.Min(a.Margin,c.Margin)>.055&&
+                            Tiles.Base(a.Id)>=9&&a.Id!=31)f.NotPon.Add(spot);
                         f.RecordRecovery("复读与按钮不符"+seat+"."+spot.Id);
                         continue;
                     }
@@ -160,9 +208,20 @@ public partial class Vision {
                 recovered.Add(spot);
             }
         }
-        // A second pass must not introduce a competing highlight or two
-        // new tiles at once. Only an observed slot can be promoted.
+        // The previous unresolved end and a freshly discarded face can
+        // both come into focus. Preserve both positions; the pilot still
+        // needs independent timing evidence to choose between two pairs.
         var marked=recovered.Where(t=>t.Highlighted).ToList();
+        if(f.PonOnly&&marked.Count==0&&recovered.Count>1&&
+           !f.UnreadRiverPlaces.Any(t=>t.Highlighted)&&
+           recovered.Select(r=>r.Seat).Distinct().Count()==recovered.Count&&
+           recovered.GroupBy(t=>t.Id).All(g=>f.Known[g.Key]+g.Count()<=4)){
+            foreach(var t in recovered){
+                f.UnreadRiverPlaces.RemoveAll(r=>RiverLedger.SamePlace(t,r));
+                f.Rivers.Add(t);f.RecordRecovery("多家河尾复读"+t.Seat+"."+t.Id);
+            }
+            f.OfferReread=true;return;
+        }
         if(marked.Count>1||marked.Count==0&&recovered.Count!=1)return;
         var one=marked.Count==1?marked[0]:recovered[0];
         if(f.UnreadRiverPlaces.Any(t=>t.Seat!=0&&t.Highlighted&&!RiverLedger.SamePlace(one,t)))return;

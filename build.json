@@ -1,9 +1,9 @@
 {
-  "tag": "v2.9",
+  "tag": "v3.0",
   "sl": true,
   "models": true,
   "temporal": false,
-  "sha256": "e695ac0b3cc105cef60dc284566726c5d65ce00de809f2a93a91c072d94fcb5c",
+  "sha256": "a0e1b33cbfae4c778f1f9d0362743be97e9fda9329bc87856d7a681191d100e1",
   "sources": [
     "src/Release.cs",
     "src/Desktop.cs",
@@ -23,6 +23,7 @@
     "src/client/ModelView.cs",
     "src/client/OfferVision.cs",
     "src/client/Pilot.cs",
+    "src/client/PonEnds.cs",
     "src/client/Recovery.cs",
     "src/client/Response.cs",
     "src/client/SlPilot.cs",

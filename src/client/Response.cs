@@ -51,7 +51,7 @@ public partial class TablePilot {
     static bool EndOfRiver(Frame f,RiverTile t){
         return !f.Rivers.Concat(f.UnreadRiverPlaces).Any(r=>r.Seat==t.Seat&&RiverLedger.LaterPlace(r,t));
     }
-    void ClearResponse(){lastResponseView=markedView=null;recentDiscard=null;interruptedPanel=false;}
+    void ClearResponse(){lastResponseView=markedView=null;recentDiscard=null;interruptedPanel=false;ClearPonHistory();}
     static IEnumerable<RiverTile> Places(Frame f){
         return f.Rivers.Concat(f.UnreadRiverPlaces).Concat(f.PastPlaces);
     }
@@ -92,6 +92,7 @@ public partial class TablePilot {
         }
         interruptedPanel=false;
         if(!SameTurn(lastResponseView,f)||(now-lastResponseAt).TotalSeconds>1.6)ClearResponse();
+        TrackPonHistory(f,now);
         if(lastResponseView!=null&&CallPanel(lastResponseView)&&(!CallPanel(f)||f.PossiblePrompt||
             !lastResponseView.Buttons.Select(h=>h.Kind).OrderBy(t=>t).SequenceEqual(f.Buttons.Select(h=>h.Kind).OrderBy(t=>t)))){
             recentDiscard=null;markedView=null;
@@ -119,8 +120,11 @@ public partial class TablePilot {
                 lastResponseView.RiverIds.OrderBy(id=>id).SequenceEqual(f.RiverIds.OrderBy(id=>id));
             if(added.Length!=0&&!rediscovered){
                 var t=added[0];
+                // Replacing a blurred pon end with a displaced box is not
+                // evidence of an appended discard. The old slot must remain.
                 bool clean=added.Length==1&&t.Seat!=0&&(t.Id>=0||CallPanel(f))&&EndOfRiver(f,t)&&
-                    prev.Where(p=>p.Id>=0).All(p=>Places(f).Any(r=>RiverLedger.SamePlace(p,r)));
+                    prev.Where(p=>p.Id>=0||f.PonOnly&&p.Seat==t.Seat)
+                        .All(p=>Places(f).Any(r=>RiverLedger.SamePlace(p,r)));
                 recentDiscard=clean?t:null;discardAt=now;markedView=null;
             }else if(recentDiscard!=null&&recentDiscard.Id<0&&SameMenu(lastResponseView,f)){
                 // A new end slot first appeared during this prompt. A hole
@@ -153,27 +157,6 @@ public partial class TablePilot {
             f.PastPlaces[i].Id==recentDiscard.Id&&RiverLedger.SamePlace(f.PastPlaces[i],recentDiscard)).ToArray();
         return slots.Length==1?f.WithRecoveredOffer(slots[0]):null;
     }
-    // If the glow was never seen (including a reset mid-panel), a pon
-    // can only concern a current end, never another pair in our hand.
-    // Require a single readable end for ALL opponents. A missing, later
-    // or overlapping slot makes this evidence insufficient.
-    static RiverTile UniquePonEnd(Frame f){
-        if(f.Buttons.Count!=2||!f.Buttons.Any(h=>h.Kind==Command.Pon)||
-            f.PastPlaces.Length!=f.PastRiver.Length||f.Known.Max()>4)return null;
-        var counts=Tiles.Counts(f.Ids);
-        RiverTile match=null;
-        for(int seat=1;seat<=3;seat++){
-            var places=Places(f).Where(t=>t.Seat==seat).ToArray();
-            var ends=f.Rivers.Where(t=>t.Seat==seat&&t.Id>=0&&!t.Position.IsEmpty&&
-                places.All(r=>r==t||RiverLedger.LaterPlace(t,r))).ToArray();
-            if(ends.Length!=1)return null;
-            var end=ends[0];
-            if(counts[Tiles.Base(end.Id)]<2)continue;
-            if(match!=null)return null;
-            match=end;
-        }
-        return match;
-    }
     Prediction ReadResponse(Frame f){
         if(!CallPanel(f)||f.PossiblePrompt)return Prediction.Skip("ui");
         if(policy==null)return Prediction.Skip("model");
@@ -189,17 +172,19 @@ public partial class TablePilot {
             if(same.Length==1)target=same[0];
             else if((recovered=RecoverMarked(f))!=null)target=recentDiscard;
         }
-        bool byEnds=false;
-        if(target==null&&incomplete.Length==0&&recentDiscard==null&&
+        string endEvidence=null;
+        if(target==null&&incomplete.Length==0&&(recentDiscard==null||!recentDiscard.Highlighted)&&
             !f.Rivers.Concat(f.UnreadRiverPlaces).Any(t=>t.Highlighted)){
-            target=UniquePonEnd(f);byEnds=target!=null;
+            target=UniquePonEnd(f,out endEvidence);
         }
         if(target!=null){
             var result=Decide.Run(policy,strategy,recovered??(target.Highlighted?f:f.WithOffer(target)),Window.Response);
             var anchor=recentDiscard!=null&&recentDiscard.Id==target.Id&&RiverLedger.SamePlace(recentDiscard,target)
                 ?recentDiscard:target;
+            if(endEvidence!=null&&ponAnchors!=null&&RiverLedger.SamePlace(target,ponAnchors[target.Seat-1]))
+                anchor=ponAnchors[target.Seat-1];
             result.offerKey=PanelKey(f)+"|"+OfferId(target)+"@"+anchor.Position.X+"."+anchor.Position.Y;
-            result.evidence=(byEnds?"三家河尾唯一可碰":recovered!=null?"同位置高亮复核":target.Highlighted?"来牌高亮":"牌河新增")+" "+Tiles.Name(target.Id);
+            result.evidence=(endEvidence??(recovered!=null?"同位置高亮复核":target.Highlighted?"来牌高亮":"牌河新增"))+" "+Tiles.Name(target.Id);
             return result;
         }
         // An outline supplies a seat and a slot, even when the glyph is

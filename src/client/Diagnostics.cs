@@ -137,7 +137,8 @@ public partial class Desk {
                 var places=f.Rivers.Concat(f.UnreadRiverPlaces).ToArray();
                 var ends=places.Where(t=>t.Seat!=0&&!places.Any(r=>t.Seat==r.Seat&&RiverLedger.LaterPlace(r,t)));
                 details+=" 河尾="+string.Join(",",ends.Take(6).Select(t=>t.Seat+"."+t.Id+(t.Highlighted?"*":"")+"@"+t.Position.X+"."+t.Position.Y))+
-                    " 局风="+f.RoundWind+"/"+(f.Table==null?0:f.Table.HandNumber)+" 自风="+f.SeatWind+" 余牌="+f.ObservedWall;
+                    " 局风="+f.RoundWind+"/"+(f.Table==null?0:f.Table.HandNumber)+" 自风="+f.SeatWind+" 余牌="+f.ObservedWall+
+                    owner.PonTrace(f);
             }
             string key=f.Signature+"|"+f.Valid+"|"+menu+"|"+result+"|"+why+"|"+owner.Hint+"|"+details+"|"+evidence;
             if(stage=="识别"){
