@@ -1,0 +1,485 @@
+using System;
+using System.Linq;
+using System.Drawing;
+using System.Collections.Generic;
+
+namespace RiichiDesk {
+public class CallLine {
+    public int A,B,Called,Distance,Value,Outs;
+    public double Expected;
+    public bool Matches(int a,int b){return (A==a&&B==b)||(A==b&&B==a);}
+}
+public class Move {
+    public Command Kind;public Rectangle Area;public string State;public int Index=-1;
+    public bool Retry;
+    public string Key {get{return Kind+"|"+Index+"|"+State;}}
+}
+public class TablePilot {
+    readonly Strategy strategy;
+    readonly Dictionary<string,List<CallLine>> callCache=new Dictionary<string,List<CallLine>>();
+    Frame beforeCall,riichiHand,lastWaiting;
+    List<RiverTile> previousRiver;int offered=-1,observedOpen;DateTime offerSeen;
+    List<CallLine> lines=new List<CallLine>();
+    string cachedChoices="";List<Choice> ranked=new List<Choice>();
+    bool tableSeen,discardLocked,declared,won;
+    string chosenPair="";DateTime pairRetryAt;bool pairRetried;
+    string passedReachHand="";
+    int[] lastHand=new int[0],commitHand=new int[0];
+    DateTime resultTime;
+    int[] resultColors;
+    int waitFrames,settling;string waitingKey="",lastSent="",stableKey="";int stable;Rectangle stableArea;
+    DateTime pendingUntil;Rectangle pendingBounds;
+    Move lastOffer;string offerLayout;DateTime retryAfter;bool retried;int missingOfferFrames;
+    public string Hint {get;private set;}
+    public bool NeedsManual {get{return lastOffer!=null&&retried;}}
+    public TablePilot(Strategy s){strategy=s;}
+    public void Reset(){beforeCall=null;riichiHand=null;declared=false;won=false;tableSeen=false;discardLocked=false;chosenPair="";
+        passedReachHand="";lastHand=commitHand=new int[0];resultColors=null;lastWaiting=null;previousRiver=null;offered=-1;observedOpen=0;lastOffer=null;
+        waitFrames=stable=settling=0;stableKey=lastSent=cachedChoices=waitingKey="";lines=new List<CallLine>();callCache.Clear();Hint="";}
+    public void Moved(){stableKey=chosenPair=passedReachHand="";stable=0;beforeCall=riichiHand=lastWaiting=null;previousRiver=null;offered=-1;lastOffer=null;}
+    public void Observe(Frame f){
+        if(f.Valid&&(f.Waiting||passedReachHand!=f.Signature))passedReachHand="";
+        if(lastOffer!=null){
+            if(f.Buttons.Any(h=>h.Kind==lastOffer.Kind))missingOfferFrames=0;else missingOfferFrames++;
+            if(f.Valid&&f.Signature!=lastOffer.State||missingOfferFrames>=3||f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish)){
+                lastOffer=null;
+            }
+        }
+        if(f.Valid&&!f.Replay){
+            if(f.Open!=observedOpen){chosenPair="";discardLocked=false;lastSent="";}observedOpen=f.Open;
+            if(beforeCall!=null&&!f.Waiting&&f.Open==beforeCall.Open){beforeCall=null;chosenPair="";}
+            if(f.Waiting)lastWaiting=f;
+            bool call=f.Buttons.Any(h=>h.Kind==Command.Chi||h.Kind==Command.Pon||h.Kind==Command.Kan);
+            var added=previousRiver==null?new List<RiverTile>():f.Rivers.Where(t=>t.Seat!=0&&!previousRiver.Any(old=>old.Id==t.Id&&RiverLedger.SamePlace(old,t))).ToList();
+            var marked=f.Rivers.Where(t=>t.Seat!=0&&t.Highlighted).ToList();
+            if(call&&marked.Count==1){offered=marked[0].Id;offerSeen=DateTime.UtcNow;}
+            else if(added.Count==1){offered=added[0].Id;offerSeen=DateTime.UtcNow;}
+            else if(!f.Waiting||added.Count>1||(!call&&(DateTime.UtcNow-offerSeen).TotalSeconds>1.5))offered=-1;
+            previousRiver=f.Rivers;
+        }
+        if(f.Valid&&!f.Replay){tableSeen=true;lastHand=Tiles.Counts(f.Ids);}
+        if(DateTime.UtcNow>pendingUntil)beforeCall=null;
+        if(riichiHand!=null&&f.Valid&&f.Waiting){riichiHand=null;}
+        if(f.Valid&&f.Waiting&&!f.Replay){
+            waitFrames=waitingKey==f.Signature?waitFrames+1:1;waitingKey=f.Signature;
+            if(waitFrames>=2){
+                discardLocked=false;if(lastSent.StartsWith("Discard|"))lastSent="";
+                if((declared||won)&&commitHand.Length==34&&lastHand.Zip(commitHand,(a,b)=>Math.Max(0,a-b)).Sum()>=4){
+                    won=declared=false;beforeCall=riichiHand=null;
+                }
+            }
+        }else waitFrames=0;
+        if(f.Buttons.Count==0){if(++settling>=2&&!lastSent.StartsWith("Discard|")){lastSent="";resultColors=null;}}else settling=0;
+    }
+    public Frame Repair(Bitmap b,Vision vision,Frame f){
+        if(f.Replay)return f;
+        var prior=beforeCall??lastWaiting;
+        if(prior==null||f.Valid)return f;
+        if(beforeCall==null&&f.Buttons.Any(h=>h.Kind==Command.Chi||h.Kind==Command.Pon)){
+            var checkedHand=vision.RepairAfterCall(b,prior,prior.Row.Count);
+            if(checkedHand.Valid&&checkedHand.Waiting&&checkedHand.Ids.SequenceEqual(prior.Ids)&&checkedHand.Meld.SequenceEqual(prior.Meld))
+                return WithTable(checkedHand,f);
+        }
+        if(prior.Open>=4)return f;
+        if(beforeCall!=null&&(DateTime.UtcNow>pendingUntil||b.Size!=pendingBounds.Size))return f;
+        if(beforeCall==null&&f.Row.Count>prior.Row.Count-2)return f;
+        foreach(int wanted in new[]{prior.Row.Count-2,prior.Row.Count-3}){
+            if(wanted<1)continue;
+            var repaired=vision.RepairAfterCall(b,prior,wanted);
+            if(!repaired.Valid||repaired.Open!=prior.Open+1)continue;
+            return WithTable(repaired,f);
+        }
+        return f;
+    }
+    static Frame WithTable(Frame repaired,Frame f){
+        repaired.Buttons=f.Buttons;repaired.Rivers=f.Rivers;repaired.OpponentGroups=f.OpponentGroups;repaired.Riichi=f.Riichi;
+        repaired.SeatWind=f.SeatWind;repaired.Indicators=f.Indicators;repaired.FullPanel=f.FullPanel;repaired.FlashDora=f.FlashDora;repaired.PossiblePrompt=f.PossiblePrompt;return repaired;
+    }
+    static bool Simple(int i){return i<27&&i%9!=0&&i%9!=8;}
+    int Incoming(Frame f){
+        var marked=f.Rivers.Where(t=>t.Seat!=0&&t.Highlighted).ToList();
+        int seen=marked.Count==1?marked[0].Id:offered;
+        if(f.Waiting&&f.Buttons.Any(h=>h.Kind==Command.Pon)&&f.Buttons.Any(h=>h.Kind==Command.Kan)){
+            int[] counts=Tiles.Counts(f.Ids);
+            var triples=Enumerable.Range(0,34).Where(i=>counts[i]==3).ToArray();
+            if(triples.Contains(seen))return seen;
+            return triples.Length==1?triples[0]:-1;
+        }
+        return seen;
+    }
+    List<CallLine> Calls(Frame f,Command kind,int incoming){
+        string key=f.AnalysisKey+"|"+incoming+"|"+kind;List<CallLine> cached;
+        if(callCache.TryGetValue(key,out cached))return cached;
+        int[] c=Tiles.Counts(f.Ids),known=f.Known;
+        int start=strategy.Shanten(c,f.Open);var options=new List<CallLine>();
+        for(int called=0;called<34;called++){
+            if(incoming>=0&&called!=incoming)continue;
+            if(incoming<0&&known[called]>=4)continue;
+            var combinations=new List<int[]>();
+            if(kind==Command.Kan&&c[called]==3&&incoming==called){
+                options.Add(new CallLine{A=called,B=called,Called=called});continue;
+            }
+            if(kind==Command.Pon&&c[called]>=2)combinations.Add(new[]{called,called});
+            if(kind==Command.Chi&&called<27)for(int lo=called-2;lo<=called;lo++){
+                if(lo<0||lo+2>=27||lo/9!=(lo+2)/9)continue;
+                var pair=Enumerable.Range(lo,3).Where(x=>x!=called).ToArray();
+                if(c[pair[0]]>0&&c[pair[1]]>0)combinations.Add(pair);
+            }
+            foreach(var pair in combinations){
+                if(incoming>=0){
+                    options.Add(new CallLine{A=pair[0],B=pair[1],Called=called});continue;
+                }
+                var group=new TileGroup{Called=called,Ids=new[]{pair[0],pair[1],called}};
+                c[pair[0]]--;c[pair[1]]--;
+                int best=9,outs=0;
+                known[called]++;
+                for(int d=0;d<34;d++)if(c[d]>0&&!group.Forbids(d)){
+                    c[d]--;int distance=strategy.Shanten(c,f.Open+1);
+                    if(distance<=best){
+                        int available=strategy.Evaluate13(c,known,f.Open+1).Outs;
+                        outs=distance<best?available:Math.Max(outs,available);best=distance;
+                    }
+                    c[d]++;
+                }
+                known[called]--;
+                c[pair[0]]++;c[pair[1]]++;
+                bool dragon=kind==Command.Pon&&called>=31;
+                bool simple=group.Ids.All(Simple)&&f.Meld.All(x=>Simple(Tiles.Base(x)))&&f.Ids.Count(x=>!Simple(Tiles.Base(x)))<=1;
+                bool supported=f.Groups.Any(g=>g.Ids.All(x=>Tiles.Base(x)==Tiles.Base(g.Ids[0]))&&Tiles.Base(g.Ids[0])>=31);
+                int gain=(start-best)*4+(dragon?4:0)+(simple||supported?2:0);
+                if(best>=start&&!dragon)gain=0;
+                if(f.Open==0&&!dragon&&!simple&&!supported)gain=0;
+                options.Add(new CallLine{A=pair[0],B=pair[1],Called=called,Distance=best,Value=outs==0?0:gain,Outs=outs});
+            }
+        }
+        if(incoming>=0&&options.Count>0){
+            double pass=strategy.WaitExpectation(f);
+            if(kind!=Command.Kan){
+                var variants=new List<CallLine>();
+                foreach(var line in options)
+                foreach(int a in f.Ids.Where(id=>Tiles.Base(id)==line.A).Distinct())
+                foreach(int b in f.Ids.Where(id=>Tiles.Base(id)==line.B).Distinct()){
+                    if(line.A==line.B&&(a>b||a==b&&f.Ids.Count(id=>id==a)<2))continue;
+                    variants.Add(new CallLine{A=a,B=b,Called=incoming,Distance=line.Distance,Outs=line.Outs});
+                }
+                options=variants;
+            }
+            foreach(var line in options){
+                var hand=f.Row.ToList();var used=new List<int>();
+                foreach(int id in kind==Command.Kan?new[]{incoming,incoming,incoming}:new[]{line.A,line.B}){
+                    var tile=hand.First(t=>kind==Command.Kan?Tiles.Base(t.Id)==incoming:t.Id==id);
+                    used.Add(tile.Id);hand.Remove(tile);
+                }
+                used.Add(incoming);
+                var group=new TileGroup{Called=incoming,Ids=used.ToArray()};
+                var remove=f.Rivers.Where(t=>t.Seat!=0&&t.Id==incoming).OrderByDescending(t=>t.Highlighted).FirstOrDefault();
+                var after=new Frame{Row=hand,Groups=f.Groups.Concat(new[]{group}).ToList(),Meld=f.Meld.Concat(used).ToArray(),
+                    SeatWind=f.SeatWind,Indicators=f.Indicators,FullPanel=f.FullPanel,FlashDora=f.FlashDora,OpponentGroups=f.OpponentGroups,
+                    Rivers=f.Rivers.Where(t=>t!=remove).ToList(),PastRiver=f.PastRiver,EarlierDiscards=f.EarlierDiscards,Riichi=f.Riichi};
+                if(!after.Valid){line.Value=0;continue;}
+                if(kind==Command.Kan)line.Expected=strategy.WaitExpectation(after,true);
+                else{
+                    var best=strategy.Rank(after).FirstOrDefault(a=>!group.Forbids(a.Tile));
+                    line.Expected=best==null?0:best.Adjusted;
+                    if(best!=null){line.Distance=best.Distance;line.Outs=best.Outs;}
+                }
+                line.Value=line.Expected>pass?1:0;
+            }
+        }
+        if(callCache.Count>=12)callCache.Clear();callCache[key]=options;return options;
+    }
+    List<Choice> Choices(Frame f){
+        if(cachedChoices!=f.AnalysisKey){ranked=strategy.Rank(f);cachedChoices=f.AnalysisKey;}
+        return ranked;
+    }
+    static Move Button(Hit hit,Frame f){return new Move{Kind=hit.Kind,Area=hit.Area,State=f.Valid?f.Signature:"panel"};}
+    static Move Tile(Frame f,int index){return new Move{Kind=Command.Discard,Area=f.Row[index].Face,Index=index,State=f.Signature};}
+    bool PreferSelfKan(Frame f,int id,TileGroup pon,out string reason){
+        var group=new TileGroup{Ids=f.Ids.Where(t=>Tiles.Base(t)==id).ToArray(),Called=-1};
+        if(pon!=null){group.Ids=pon.Ids.Concat(group.Ids).ToArray();group.Called=pon.Called;}
+        var groups=f.Groups.Where(g=>g!=pon).Concat(new[]{group}).ToList();
+        var after=WithTable(new Frame{Row=f.Row.Where(t=>Tiles.Base(t.Id)!=id).ToList(),
+            Groups=groups,Meld=groups.SelectMany(g=>g.Ids).ToArray()},f);
+        var advance=strategy.Evaluate13(Tiles.Counts(after.Ids),after.Known,after.Open);
+        var discard=Choices(f)[0];
+        if(advance.Distance>discard.Distance){
+            reason="建议跳过杠，保留更接近听牌的牌形。";return false;
+        }
+        bool threat=f.Riichi.Skip(1).Any(r=>r);
+        if(threat&&(advance.Distance>0||pon!=null)){
+            reason="建议跳过杠。已有对手立直，"+(pon!=null?"加杠还有被抢杠的风险。":"这手杠后仍未听牌。");return false;
+        }
+        double points=strategy.WaitExpectation(after,true);
+        if(advance.Outs==0||points<discard.Adjusted){
+            reason="建议跳过杠，保留当前进张和打点。";return false;
+        }
+        reason="建议"+(pon==null?"暗杠":"加杠")+Tiles.Name(id)+"，再摸岭上牌。";return true;
+    }
+    static bool CanRuleOutOtherCalls(Frame f,int incoming){
+        if(incoming<0||!f.Buttons.Any(h=>h.Kind==Command.Pass))return false;
+        var counts=Tiles.Counts(f.Ids);
+        if(counts[incoming]>=2&&!f.Buttons.Any(h=>h.Kind==Command.Pon))return false;
+        if(counts[incoming]==3&&!f.Buttons.Any(h=>h.Kind==Command.Kan))return false;
+        if(incoming>=27||f.Buttons.Any(h=>h.Kind==Command.Chi))return true;
+        if(f.Rivers.Any(t=>t.Highlighted&&t.Id==incoming&&t.Seat>1))return true;
+        for(int lo=Math.Max(incoming/9*9,incoming-2);lo<=Math.Min(incoming,incoming/9*9+6);lo++)
+            if(Enumerable.Range(lo,3).All(id=>id==incoming||counts[id]>0))return false;
+        return true;
+    }
+    bool Combination(Bitmap b,Vision vision,Frame f,out Move move){
+        move=null;
+        var hand=beforeCall??f;
+        if(!hand.Valid||!hand.Waiting||hand.Replay||f.Valid&&hand.Open!=f.Open)return false;
+        if(f.Pairs==null)f.Pairs=vision.OptionPairs(b);
+        var pairs=f.Pairs;
+        if(pairs.Count<(beforeCall==null?2:1))return false;
+        if(pairs.Any(p=>p.Any(t=>!t.Accepted)||p.GroupBy(t=>t.Id).Any(g=>hand.Ids.Count(id=>id==g.Key)<g.Count()))){
+            Hint="吃碰候选牌未读全，请手动选择组合。";return true;
+        }
+        var candidates=lines;
+        bool pon=pairs.All(p=>Tiles.Base(p[0].Id)==Tiles.Base(p[1].Id));
+        if(pon){
+            int triplet=Tiles.Base(pairs[0][0].Id);
+            candidates=Calls(hand,Command.Pon,triplet);
+        }
+        else if(beforeCall==null||lines.Count==0||lines.Select(l=>l.Called).Distinct().Count()>1){
+            // Two alternative sequences determine the common incoming tile,
+            // even when the user clicked Chi before observation began.
+            var shared=Enumerable.Range(0,27).Where(i=>pairs.All(p=>{
+                var ids=p.Select(t=>Tiles.Base(t.Id)).Concat(new[]{i}).OrderBy(x=>x).ToArray();
+                return ids[0]/9==ids[2]/9&&ids[1]==ids[0]+1&&ids[2]==ids[1]+1;
+            })).ToList();
+            int incoming=Incoming(f);
+            if(shared.Contains(incoming))shared=new List<int>{incoming};
+            if(shared.Count==1)candidates=Calls(hand,Command.Chi,shared[0]);
+            else if(beforeCall==null){Hint="两种吃法的来牌待确认，请手动选择。";return true;}
+        }
+        else candidates=Calls(hand,Command.Chi,lines[0].Called);
+        if(pairs.Any(p=>!candidates.Any(l=>l.Matches(p[0].Id,p[1].Id)))){
+            Hint="候选组合与已读手牌不一致，请手动选择。";return true;
+        }
+        foreach(var line in candidates.OrderByDescending(l=>l.Expected).ThenByDescending(l=>l.Value).ThenBy(l=>l.Distance).ThenByDescending(l=>l.Outs)){
+            var pair=pairs.FirstOrDefault(p=>line.Matches(p[0].Id,p[1].Id));
+            if(pair==null)continue;
+            string state=hand.Signature+"|"+string.Join("/",pairs.Select(p=>p[0].Id+","+p[1].Id))+"|"+pair[0].Id+","+pair[1].Id;
+            Hint="建议选择"+Tiles.Name(pair[0].Id)+"、"+Tiles.Name(pair[1].Id);
+            if(chosenPair==state&&(pairRetried||DateTime.UtcNow<pairRetryAt)){
+                if(pairRetried)Hint+="，组合仍在，请手动选择。";return true;
+            }
+            move=new Move{Kind=Command.Pair,Area=pair[0].Face,State=state,Retry=chosenPair==state};return true;
+        }
+        return true;
+    }
+    public Move Plan(Bitmap b,Vision vision,Frame f){
+        Hint="";
+        if(f.Replay)return null;
+        var buttons=f.Buttons;
+        if(buttons.Any(h=>h.Kind==Command.Ended))return null;
+        var win=buttons.FirstOrDefault(h=>h.Kind==Command.Tsumo||h.Kind==Command.Ron);
+        if(win!=null){
+            var take=Button(win,f);
+            take.Retry=lastOffer!=null&&lastOffer.Key==take.Key&&!retried&&DateTime.UtcNow>=retryAfter;
+            return take;
+        }
+        Move combo;
+        if(!won&&buttons.All(h=>h.Kind==Command.Pass)&&Combination(b,vision,f,out combo))return combo;
+        int incoming=Incoming(f);
+        bool canConfirmCall=f.Valid&&f.Waiting&&incoming>=0&&buttons.Any(h=>h.Kind==Command.Chi||h.Kind==Command.Pon);
+        if(f.PossiblePrompt&&canConfirmCall){
+            int[] hand=Tiles.Counts(f.Ids);hand[incoming]++;
+            canConfirmCall=hand[incoming]<=4&&strategy.Shanten(hand,f.Open)>=0;
+        }
+        if(f.PossiblePrompt&&buttons.All(h=>h.Kind<=Command.Pass)&&!canConfirmCall){
+            Hint=buttons.Count==1&&buttons[0].Kind==Command.Pass?"只读到跳过，请确认旁边的选项。":"还有操作按钮待确认，请手动选择。";return null;
+        }
+        bool reached=declared||f.Riichi[0];
+        var reach=buttons.FirstOrDefault(h=>h.Kind==Command.Riichi);
+        bool eligible=f.Valid&&!f.Waiting&&f.Closed&&!reached;
+        bool fold=eligible&&riichiHand==null&&f.Riichi.Skip(1).Any(r=>r)&&
+            strategy.Shanten(Tiles.Counts(f.Ids),f.Open)==0&&Choices(f)[0].Distance>0;
+        bool unclearReach=eligible&&riichiHand==null&&passedReachHand!=f.Signature&&f.MayDeclare&&(buttons.Count==0||buttons.All(h=>h.Kind==Command.Pass))&&
+            strategy.Shanten(Tiles.Counts(f.Ids),f.Open)==0;
+        if(unclearReach&&!discardLocked&&!fold){
+            Hint="可切"+Tiles.Name(Choices(f).First(c=>c.Distance==0).Tile)+"听牌，未确认立直按钮，请手动确认。";return null;
+        }
+        if(lastOffer!=null&&(reach==null||lastOffer.Kind==Command.Riichi||(fold||passedReachHand==f.Signature)&&lastOffer.Kind==Command.Pass)&&!retried&&DateTime.UtcNow>=retryAfter&&f.Signature==lastOffer.State&&
+           string.Join(",",buttons.Select(h=>h.Kind).OrderBy(k=>k))==offerLayout){
+            var again=buttons.FirstOrDefault(h=>h.Kind==lastOffer.Kind&&lastOffer.Area.Contains(h.Area.X+h.Area.Width/2,h.Area.Y+h.Area.Height/2));
+            if(again!=null){var move=Button(again,f);move.Retry=true;return move;}
+        }
+        var resume=buttons.FirstOrDefault(h=>h.Kind==Command.Resume&&h.Error<40);
+        if(resume!=null)return Button(resume,f);
+        if(!tableSeen&&!f.Valid&&buttons.Count==0)return null;
+        foreach(var kind in new[]{Command.Finish,Command.Round}){
+            var hit=buttons.FirstOrDefault(h=>h.Kind==kind);
+            if(hit!=null){
+                if(kind==Command.Round&&resultColors!=null){
+                    int changed=PanelColors(b).Zip(resultColors,(x,y)=>Math.Abs(x-y)>24?1:0).Sum();
+                    if(changed<12||(DateTime.UtcNow-resultTime).TotalMilliseconds<650)return null;
+                }
+                var cmd=Button(hit,f);
+                if(kind==Command.Round)cmd.State="result"+resultTime.Ticks;
+                return cmd;
+            }
+        }
+        if(won)return null;
+        if(riichiHand!=null){
+            Hint="立直已点，请确认宣言牌。";
+            if(buttons.Any(h=>h.Kind==Command.Riichi))return null;
+            if(b.Size!=pendingBounds.Size)return null;
+            var expected=riichiHand;
+            // Non-tenpai discards can turn gray. Verify every slot against the
+            // prior hand before using its ranked list to select a bright tile.
+            var now=new List<HandTile>();
+            foreach(var old in expected.Row){
+                var tile=vision.At(b,old.Face);
+                if(tile==null||tile.Id!=old.Id)return null;
+                if(!tile.Accepted&&!(tile.Disabled&&tile.Error<.10&&tile.Margin>.018))return null;
+                now.Add(tile);
+            }
+            foreach(var choice in Choices(expected).Where(c=>c.Distance==0)){
+                int slot=now.FindIndex(t=>t.Id==choice.Tile&&!t.Disabled);
+                if(slot>=0){Hint="建议切"+Tiles.Name(choice.Tile)+"宣言立直";return Tile(expected,slot);}
+            }
+            return null;
+        }
+        if(beforeCall!=null&&(f.Open==beforeCall.Open||!f.Valid)){
+            if(buttons.Count>0&&buttons.All(h=>h.Kind==Command.Pass))return Button(buttons[0],f);
+            if(lastOffer!=null||buttons.Count==0){
+                if(buttons.Count==0&&DateTime.UtcNow>retryAfter)Hint="等待鸣牌结果。若组合仍在，牌面待确认。";
+                return null;
+            }
+            // A fresh offer can replace the combination chooser after a
+            // missed click. Re-evaluate it instead of waiting out the timeout.
+            beforeCall=null;
+        }
+        if(buttons.Count>0){
+            var pass=buttons.FirstOrDefault(h=>h.Kind==Command.Pass);
+            if(reach!=null){
+                if(fold){
+                    Hint="建议保留安全切牌路线，跳过立直。";
+                    return pass==null?null:Button(pass,f);
+                }
+                if(eligible){
+                    var choices=Choices(f);
+                    var choice=choices.FirstOrDefault(c=>c.Distance==0);
+                    if(choice!=null){
+                        if(choices[0].Distance>0&&choices[0].Adjusted>choice.Adjusted){
+                            Hint="建议跳过立直，切"+Tiles.Name(choices[0].Tile)+"继续改良。";
+                            return pass==null?null:Button(pass,f);
+                        }
+                        if(!choice.PreferDama)return Button(reach,f);
+                        Hint="建议默听，切"+Tiles.Name(choice.Tile)+"，估计最低荣和 "+choice.MinimumDamaRon+" 点。";
+                        if(pass==null)Hint+="请确认跳过按钮。";
+                        return pass==null?null:Button(pass,f);
+                    }
+                }
+                Hint="立直按钮可见，手牌状态待确认，请手动选择。";return null;
+            }
+            if(!f.Valid){
+                Hint="手牌待确认，请手动选择。";return null;
+            }
+            if(buttons.All(h=>h.Kind==Command.Pass)&&!f.Waiting&&strategy.Shanten(Tiles.Counts(f.Ids),f.Open)<0){
+                Hint="只读到跳过，请确认旁边的选项。";return null;
+            }
+            var kan=buttons.FirstOrDefault(h=>h.Kind==Command.Kan);
+            var counts=Tiles.Counts(f.Ids);
+            if(kan!=null&&!reached&&!f.Waiting){
+                var added=f.Groups.Where(g=>g.Ids.Length==3&&g.Ids.All(x=>Tiles.Base(x)==Tiles.Base(g.Ids[0]))&&counts[Tiles.Base(g.Ids[0])]==1).ToList();
+                if(counts.Count(n=>n==4)+added.Count==1){
+                    var pon=added.FirstOrDefault();int id=pon==null?Array.IndexOf(counts,4):Tiles.Base(pon.Ids[0]);
+                    string reason;bool take=PreferSelfKan(f,id,pon,out reason);Hint=reason;
+                    if(take)return Button(kan,f);
+                    return pass==null?null:Button(pass,f);
+                }
+            }
+            Hit call=null;double value=-1;
+            if(f.Waiting&&!reached&&f.Open<4)foreach(var kind in new[]{Command.Pon,Command.Chi,Command.Kan}){
+                var hit=buttons.FirstOrDefault(h=>h.Kind==kind);if(hit==null)continue;
+                var options=Calls(f,kind,incoming);
+                // The button does not identify the offered tile. Commit only
+                // when every plausible incoming value has a useful legal call.
+                if(options.Count>0&&options.GroupBy(l=>l.Called).All(g=>g.Any(l=>l.Value>0)))
+                    if(options.Max(l=>l.Expected)>value){value=options.Max(l=>l.Expected);call=hit;}
+            }
+            if(call!=null)return Button(call,f);
+            if(f.PossiblePrompt&&!(canConfirmCall&&CanRuleOutOtherCalls(f,incoming))){
+                Hint="还有选项待确认，请手动选择。";return null;}
+            if(pass==null){Hint="已读到鸣牌，建议跳过。请确认跳过按钮。";return null;}
+            return Button(pass,f);
+        }
+        if(!f.Valid||f.Waiting||discardLocked)return null;
+        if(strategy.Shanten(Tiles.Counts(f.Ids),f.Open)<0&&f.Open==0)return null;
+        if(reached){
+            var draw=f.Row.Last();
+            if(f.Row.Count>1&&draw.Face.Left-f.Row[f.Row.Count-2].Face.Right<draw.Face.Width*.12)return null;
+            return draw.Disabled?null:Tile(f,f.Row.Count-1);
+        }
+        var forbidden=new List<TileGroup>();
+        if(f.Open>0&&f.Row.Count>=2){
+            var last=f.Row.Last().Face;
+            if(last.Left-f.Row[f.Row.Count-2].Face.Right<last.Width*.15){
+                // Groups are read from right to left, oldest to newest.
+                forbidden.Add(f.Groups.Last());
+                if(beforeCall!=null){
+                    var existing=beforeCall.Groups.ToList();var added=new List<TileGroup>();
+                    foreach(var g in f.Groups){
+                        var old=existing.FirstOrDefault(o=>o.Ids.SequenceEqual(g.Ids));
+                        if(old==null)added.Add(g);else existing.Remove(old);
+                    }
+                    if(added.Count==1)forbidden=added;
+                }
+            }
+        }
+        foreach(var c in Choices(f)){
+            if(forbidden.Any(g=>g.Forbids(c.Tile)))continue;
+            for(int i=0;i<f.Row.Count;i++)if(f.Row[i].Id==c.Tile&&!f.Row[i].Disabled){
+                if(passedReachHand==f.Signature&&c.PreferDama)Hint="建议切"+Tiles.Name(c.Tile)+"默听";
+                return Tile(f,i);
+            }
+        }
+        return null;
+    }
+    public bool Ready(Move m,Frame f){return Ready(m,f,false);}
+    public bool Ready(Move m,Frame f,bool recapture){
+        if(m==null){stable=0;stableKey="";return false;}
+        bool same=stableKey==m.Key&&stableArea.Contains(m.Area.X+m.Area.Width/2,m.Area.Y+m.Area.Height/2);
+        stable=same?stable+1:1;stableKey=m.Key;stableArea=m.Area;
+        // Give the client's win button time to appear before cutting a
+        // structurally complete but possibly yaku-less open hand.
+        int required=m.Kind==Command.Discard&&f.Valid&&strategy.Shanten(Tiles.Counts(f.Ids),f.Open)<0?5:2;
+        if(recapture&&m.Kind<=Command.Pass&&f.Buttons.Any(h=>h.Kind==m.Kind&&h.Error<58))required=1;
+        return stable>=required&&(m.Key!=lastSent||m.Retry&&(m.Kind==Command.Pair?!pairRetried:!retried));
+    }
+    static int[] PanelColors(Bitmap b){
+        var colors=new List<int>();
+        for(int y=2;y<9;y++)for(int x=2;x<14;x++){
+            var c=b.GetPixel(b.Width*x/16,b.Height*y/11);colors.Add((c.R*2+c.G*5+c.B)/8);
+        }
+        return colors.ToArray();
+    }
+    public void Sent(Move m,Frame f,Bitmap b){
+        if(m.Retry){if(m.Kind==Command.Pair)pairRetried=true;else retried=true;stable=0;stableKey="";return;}
+        lastOffer=null;
+        if(f.Valid&&m.Kind<=Command.Pass){
+            lastOffer=m;offerLayout=string.Join(",",f.Buttons.Select(h=>h.Kind).OrderBy(k=>k));
+            retryAfter=DateTime.UtcNow.AddMilliseconds(950);retried=false;missingOfferFrames=0;
+        }
+        lastSent=m.Key;stable=0;stableKey="";settling=0;
+        pendingBounds=new Rectangle(Point.Empty,b.Size);pendingUntil=DateTime.UtcNow.AddSeconds(12);
+        switch(m.Kind){
+            case Command.Riichi:riichiHand=f;break;
+            case Command.Chi:case Command.Pon:beforeCall=f;lines=Calls(f,m.Kind,Incoming(f));discardLocked=false;chosenPair="";break;
+            case Command.Pair:chosenPair=m.State;pairRetryAt=DateTime.UtcNow.AddMilliseconds(950);pairRetried=false;break;
+            case Command.Discard:if(riichiHand!=null){declared=true;commitHand=Tiles.Counts(riichiHand.Ids);}riichiHand=null;beforeCall=null;passedReachHand="";discardLocked=true;break;
+            case Command.Pass:beforeCall=null;if(f.Buttons.Any(h=>h.Kind==Command.Riichi))passedReachHand=f.Signature;break;
+            case Command.Kan:discardLocked=false;break;
+            case Command.Ron:case Command.Tsumo:won=true;commitHand=lastHand;break;
+            case Command.Round:case Command.Finish:
+                lastWaiting=null;previousRiver=null;offered=-1;observedOpen=0;
+                resultColors=PanelColors(b);resultTime=DateTime.UtcNow;
+                beforeCall=riichiHand=null;won=declared=discardLocked=false;cachedChoices=passedReachHand="";break;
+        }
+    }
+}
+}

@@ -1,0 +1,16 @@
+/.build/
+/dist/
+.vs/
+bin/
+obj/
+*.user
+*.suo
+*.log
+*.dmp
+*.zip
+*.onnx
+*.exe
+*.dll
+Diagnostics/
+.env
+.env.*

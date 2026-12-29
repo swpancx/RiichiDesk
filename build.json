@@ -1,0 +1,32 @@
+{
+  "tag": "original",
+  "sl": false,
+  "models": false,
+  "temporal": false,
+  "sha256": null,
+  "sources": [
+    "src/ExpectedValue.cs",
+    "src/client/Board.cs",
+    "src/client/Buttons.cs",
+    "src/client/Pilot.cs",
+    "src/client/App.cs",
+    "src/client/Vision.cs",
+    "src/client/Strategy.cs",
+    "src/Desktop.cs"
+  ],
+  "resources": [
+    "assets/meld-man.png,meld-man.png",
+    "assets/atlas.png,atlas.png",
+    "assets/demo.png,demo.png",
+    "assets/open-demo.png,open-demo.png",
+    "assets/NOTICE.txt,NOTICE.txt",
+    "assets/APACHE-2.0.txt,APACHE-2.0.txt",
+    "assets/action-atlas.png,action-atlas.png",
+    "assets/flat-atlas.png,flat-atlas.png",
+    "assets/prompt-atlas.png,prompt-atlas.png"
+  ],
+  "libs": [
+    "System.Drawing.dll",
+    "System.Windows.Forms.dll"
+  ]
+}

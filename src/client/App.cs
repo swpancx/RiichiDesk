@@ -1,0 +1,341 @@
+using System;
+using System.Linq;
+using System.Drawing;
+using System.IO;
+using System.Collections.Generic;
+using System.Windows.Forms;
+
+namespace RiichiDesk {
+sealed class TableHint : Form {
+    public TableHint(){
+        FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
+        BackColor=Color.FromArgb(33,44,39);ForeColor=Color.White;Font=new Font("Microsoft YaHei UI",10);
+    }
+    protected override bool ShowWithoutActivation {get{return true;}}
+    protected override CreateParams CreateParams {get{var p=base.CreateParams;p.ExStyle|=0x08000000|0x80|0x20;return p;}}
+    protected override void WndProc(ref Message m){
+        if(m.Msg==0x84){m.Result=new IntPtr(-1);return;}base.WndProc(ref m);
+    }
+    protected override void OnPaint(PaintEventArgs e){
+        base.OnPaint(e);TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,ForeColor,
+            TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.WordBreak);
+    }
+    public void Display(Rectangle game,string message){
+        if(string.IsNullOrEmpty(message)){if(Visible)Hide();return;}
+        Size size=TextRenderer.MeasureText(message,Font);
+        int width=Math.Min(game.Width,Math.Max(180,size.Width+24)),height=size.Height+12;
+        int top=game.Top-height;
+        int left=game.Left+(game.Width-width)/2;
+        if(top<Screen.FromRectangle(game).WorkingArea.Top){
+            width=Math.Min(width,Math.Max(100,(int)(game.Width*.205)));
+            height=TextRenderer.MeasureText(message,Font,new Size(width-12,int.MaxValue),TextFormatFlags.WordBreak).Height+12;
+            left=game.Left+(int)(game.Width*.145);top=game.Top+(int)(game.Height*.64);
+        }
+        var bounds=new Rectangle(left,top,width,height);
+        if(Bounds!=bounds)Bounds=bounds;
+        if(Text!=message){Text=message;Invalidate();}
+        if(!Visible)Show();
+    }
+}
+public class Desk : Form {
+    static readonly Color Paper=Color.FromArgb(247,247,241), Ink=Color.FromArgb(29,46,38),
+        Green=Color.FromArgb(28,95,70), Muted=Color.FromArgb(80,99,87), Line=Color.FromArgb(217,224,214);
+    readonly Vision vision=new Vision();readonly Strategy strategy=new Strategy();
+    readonly ButtonReader buttonReader=new ButtonReader();
+    readonly SceneReader scenes=new SceneReader();
+    readonly RiverLedger rivers=new RiverLedger();
+    readonly TablePilot pilot;
+    readonly TableHint tip=new TableHint();
+    readonly Label source=new Label(),headline=new Label(),detail=new Label(),status=new Label();
+    readonly PictureBox strip=new PictureBox();
+    readonly ListView table=new ListView();
+    readonly Timer timer=new Timer();readonly Bitmap atlas=Vision.Asset("atlas.png");
+    readonly Button simulate=new Button();
+    readonly ComboBox pick=new ComboBox();
+    Frame current=new Frame();List<Choice> choices=new List<Choice>();
+    IntPtr target,lastOffered;DateTime nextSearch;bool running,automatic,binding,hotkey;
+    string lastKey="",recentOffer="";Rectangle lastBounds;bool resetKey,interrupted,resumeAuto;
+    public string LogFolder;DateTime lastSample,attachUntil;
+    void Log(string s){if(LogFolder!=null)File.AppendAllText(Path.Combine(LogFolder,"session.txt"),DateTime.Now.ToString("HH:mm:ss")+" "+s+Environment.NewLine);}
+    public void FollowCurrent(){
+        WindowState=FormWindowState.Minimized;Arm(true);
+        attachUntil=DateTime.UtcNow.AddSeconds(55);Log(running?"正在查找雀魂窗口":status.Text);
+    }
+    Font F(float n,bool bold=false){return new Font("Microsoft YaHei UI",n*1.4f,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
+    public Desk() {
+        pilot=new TablePilot(strategy);
+        Text="日麻手牌助手";BackColor=Paper;ForeColor=Ink;Font=F(10);AutoScaleMode=AutoScaleMode.None;
+        ClientSize=new Size(980,680);MinimumSize=new Size(940,675);StartPosition=FormStartPosition.CenterScreen;
+        var title=new Label();LabelAt(title,"日麻手牌助手",26,17,460,45,24,true);
+        var subtitle=new Label();LabelAt(subtitle,"四人日麻  /  手牌与副露分析",29,64,510,26,11,false);subtitle.ForeColor=Muted;
+        AddButton("导入截图",28,108,105,delegate{OpenFile();},true);
+        AddButton("观察窗口",142,108,105,delegate{Arm(false);},false);
+        AddButton("自动打本场",256,108,105,delegate{Arm(true);},false);
+        AddButton("停止  F8",370,108,105,delegate{Stop("已停止。");},false);
+        AddButton("载入示例",484,108,105,delegate{ShowDemo();},false);
+        AddButton("副露示例",598,108,105,delegate{
+            Stop("");using(var b=Vision.Asset("open-demo.png"))ShowFrame(vision.Read(b),"实桌示例  ·  吃牌后摸入五万",b);
+            status.Text="手牌和右下角副露取自同一帧。";
+        },false);
+        AddButton("查看牌河",712,108,105,delegate{
+            string[] seats={"自己","上家","对家","下家"};
+            var rows=seats.Select((seat,i)=>{
+                var tiles=current.Rivers.Where(t=>t.Seat==i).Select(t=>t.Id).ToArray();
+                var groups=i==0?current.Groups:current.OpponentGroups.Where(g=>g.Seat==i);
+                return seat+(current.Riichi[i]?"（已立直）":"")+"　舍牌 "+tiles.Length+" 张　"+Names(tiles)+
+                    (groups.Any()?"　面子　"+string.Join(" / ",groups.Select(g=>Names(g.Ids))):"");
+            }).ToList();
+            if(current.PastRiver.Length>0)rows.Add("先前已见、当前未显示　"+Names(current.PastRiver));
+            MessageBox.Show(this,string.Join(Environment.NewLine,rows),"本局已识别的舍牌",MessageBoxButtons.OK,MessageBoxIcon.Information);
+        },false);
+        AddButton("重置  F7",826,108,92,delegate{ResetTable();},false);
+        LabelAt(source,"",29,169,884,25,10,true);
+        strip.SetBounds(28,202,924,105);strip.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
+        strip.BackColor=Color.FromArgb(226,233,223);strip.SizeMode=PictureBoxSizeMode.Zoom;Controls.Add(strip);
+        LabelAt(headline,"",28,323,540,43,20,true);headline.ForeColor=Green;
+        LabelAt(detail,"",30,372,902,52,10,false);detail.ForeColor=Muted;
+        pick.DropDownStyle=ComboBoxStyle.DropDownList;pick.SetBounds(644,332,76,30);pick.Anchor=AnchorStyles.Top|AnchorStyles.Right;
+        for(int i=0;i<37;i++)pick.Items.Add(Tiles.Name(i));pick.SelectedIndex=6;Controls.Add(pick);
+        StyleButton(simulate,"模拟摸牌",730,327,108,false);simulate.Anchor=AnchorStyles.Top|AnchorStyles.Right;
+        simulate.Click+=delegate{Simulate();};
+        table.View=View.Details;table.FullRowSelect=true;table.HeaderStyle=ColumnHeaderStyle.Nonclickable;table.ShowItemToolTips=true;
+        table.BorderStyle=BorderStyle.FixedSingle;table.Font=F(10);table.Scrollable=true;
+        table.SetBounds(28,437,924,175);table.Anchor=AnchorStyles.Top|AnchorStyles.Bottom|AnchorStyles.Left|AnchorStyles.Right;
+        table.Columns.Add("切牌",64);table.Columns.Add("切后向听",76);table.Columns.Add("有效进张",78);table.Columns.Add("估计和率",78);table.Columns.Add("平均打点",76);table.Columns.Add("进攻期望",77);table.Columns.Add("本切估损",77);table.Columns.Add("攻守估值",77);table.Columns.Add("进张牌种",300);
+        table.BackColor=Color.White;table.ForeColor=Ink;Controls.Add(table);
+        LabelAt(status,"",29,624,924,48,9,false);status.Anchor=AnchorStyles.Bottom|AnchorStyles.Left|AnchorStyles.Right;status.ForeColor=Muted;
+        timer.Interval=200;timer.Tick+=delegate{Tick();};
+        FormClosed+=delegate{timer.Stop();timer.Dispose();tip.Dispose();if(hotkey)Desktop.UnregisterHotKey(Handle,1);if(resetKey)Desktop.UnregisterHotKey(Handle,2);atlas.Dispose();if(strip.Image!=null)strip.Image.Dispose();};
+        ShowDemo();
+    }
+    void LabelAt(Label l,string t,int x,int y,int w,int h,float size,bool bold){
+        l.SetBounds(x,y,w,h);l.Text=t;l.Font=F(size,bold);l.AutoEllipsis=true;Controls.Add(l);
+    }
+    void StyleButton(Button b,string t,int x,int y,int w,bool accent){
+        b.SetBounds(x,y,w,39);b.Text=t;b.FlatStyle=FlatStyle.Flat;b.FlatAppearance.BorderColor=accent?Green:Line;
+        b.BackColor=accent?Green:Color.White;b.ForeColor=accent?Color.White:Ink;b.Cursor=Cursors.Hand;Controls.Add(b);
+    }
+    void AddButton(string t,int x,int y,int w,Action click,bool accent){
+        var b=new Button();StyleButton(b,t,x,y,w,accent);b.Click+=delegate{click();};
+    }
+    void Stop(string message){
+        interrupted=false;
+        tip.Hide();running=false;binding=false;automatic=false;timer.Stop();target=lastOffered=IntPtr.Zero;scenes.Reset();rivers.Reset();vision.ClearBoardCache();
+        if(hotkey){Desktop.UnregisterHotKey(Handle,1);hotkey=false;}
+        if(resetKey){Desktop.UnregisterHotKey(Handle,2);resetKey=false;}
+        simulate.Enabled=pick.Enabled=current.Valid&&current.Waiting;status.Text=message;
+        if(message!="")Log(message);
+        if(LogFolder!=null&&message!="")BeginInvoke(new Action(Close));
+    }
+    void ResetTable(){
+        bool reconnect=interrupted;
+        tip.Hide();pilot.Reset();scenes.Reset();rivers.Reset();vision.ClearBoardCache();lastBounds=Rectangle.Empty;recentOffer="";
+        ShowFrame(new Frame(),"已重置",null);status.Text=running?"已清除记牌和待执行动作，正在重新读取牌桌。":"已清除本局。选择观察窗口或自动打本场可重新连接。";
+        if(reconnect)Arm(resumeAuto);
+    }
+    void ShowDemo(){
+        Stop("");using(var b=Vision.Asset("demo.png"))ShowFrame(vision.Read(b),"示例手牌  ·  来自所附截图",b);
+        status.Text="选择一张牌并点击「模拟摸牌」，可以查看摸牌后的切牌候选。";
+    }
+    void OpenFile(){
+        Stop("");using(var dialog=new OpenFileDialog {Filter="截图文件|*.png;*.jpg;*.jpeg;*.bmp",Title="选择完整的牌桌截图"}){
+            if(dialog.ShowDialog()!=DialogResult.OK)return;
+            try{using(var raw=new Bitmap(dialog.FileName))using(var b=new Bitmap(raw)){
+                    var f=ReadTable(b);ShowFrame(f,"截图  ·  "+Path.GetFileName(dialog.FileName),b);
+                    var review=new TablePilot(strategy);review.Observe(f);
+                    var plan=review.Plan(b,vision,f);
+                    string prompt=DescribeOffer(f,plan,review);
+                    status.Text=prompt!=""?prompt:"本地截图分析。进张已扣除手牌、各家已识别的面子和舍牌。";
+                }
+            }catch(Exception e){status.Text="截图读取失败。"+e.Message;}
+        }
+    }
+    void Simulate(){
+        if(running||!current.Valid||!current.Waiting)return;
+        int id=pick.SelectedIndex;
+        if(current.Known[Tiles.Base(id)]>=4){status.Text="已见四张同种牌，请选择其他摸牌。";return;}
+        var f=new Frame{SeatWind=current.SeatWind,Meld=current.Meld,Groups=current.Groups,Rivers=current.Rivers,PastRiver=current.PastRiver,
+            OpponentGroups=current.OpponentGroups,Riichi=current.Riichi,EarlierDiscards=current.EarlierDiscards,Indicators=current.Indicators,FlashDora=current.FlashDora,FullPanel=current.FullPanel};f.Row.AddRange(current.Row);f.Row.Add(new HandTile{Id=id,Margin=1});
+        ShowFrame(f,"模拟摸牌  ·  摸入"+Tiles.Name(id),null);
+        status.Text="模拟结果。点击「载入示例」或「导入截图」可重新选择摸牌。";
+    }
+    static string Distance(int n){return n==0?"听牌":n+" 向听";}
+    static string Names(IEnumerable<int> ids){return string.Join("  ",ids.Select(Tiles.Name));}
+    void ShowFrame(Frame f,string origin,Bitmap b){
+        current=f;source.Text=origin+(f.Replay?"  ·  牌谱回放":"")+"     |     "+f.Row.Count+" 张";
+        if(f.Open!=0)source.Text+="     |     副露 "+string.Join("  /  ",f.Groups.Select(g=>Names(g.Ids)));
+        if(f.Valid)source.Text+="     |     舍牌 "+f.RiverIds.Length+" 张　对手面子 "+f.OpponentGroups.Count+" 组";
+        if(f.Indicators.Length>0)source.Text+="　指示 "+Names(f.Indicators)+" → 宝牌 "+Names(f.Indicators.Select(Tiles.DoraAfter));
+        if(!f.FullPanel&&f.FlashDora.Length>0)source.Text+="　闪光 "+Names(f.FlashDora);
+        lastKey=f.Valid?f.AnalysisKey:"";choices.Clear();table.Items.Clear();
+        simulate.Enabled=pick.Enabled=!running&&f.Valid&&f.Waiting;
+        if(!f.Valid){
+            headline.Text=f.Row.Count==0?"等待完整手牌":"手牌识别待确认";
+            detail.Text=f.Row.Count==0?"请使用能看清底部整排手牌的完整窗口或截图。":"请检查手牌和右下角的各组副露是否清晰。";
+        }else{
+            int[] c=Tiles.Counts(f.Ids);int n=strategy.Shanten(c,f.Open);
+            if(f.Waiting){
+                var a=strategy.Evaluate13(c,f.Known,f.Open);headline.Text=Distance(n)+"   ·   等待摸牌";
+                detail.Text=a.Draws.Count+" 种有效进张，理论最多 "+a.Outs+" 枚。";
+                AddRow("待摸牌",a);
+            }else if(n==-1){
+                headline.Text="手牌已成和牌形";detail.Text="自动模式优先选择客户端显示的和牌按钮。";
+            }else if(f.Riichi[0]){
+                headline.Text="自己已立直";detail.Text="等待自摸或荣和。普通摸牌只可摸切。";
+            }else{
+                choices=strategy.Rank(f);var best=choices[0];headline.Text="建议切 "+Tiles.Name(best.Tile);
+                detail.Text="切后"+Distance(best.Distance)+"，"+best.Draws.Count+" 种进张，理论最多 "+best.Outs+" 枚。";
+                if(f.Riichi.Skip(1).Any(r=>r))detail.Text+=" 对各立直家的本次放铳估损合计 "+best.ExpectedLoss.ToString("F0")+" 点。";
+                else detail.Text+=" 按未来最多六巡的估计和率 × 和牌平均打点排序。";
+                if(best.NextOuts>0)detail.Text+=" 进到一向听后平均约 "+best.NextOuts.ToString("F1")+" 枚进张。";
+                if(best.PreferDama)detail.Text+=" 建议默听，估计最低荣和 "+best.MinimumDamaRon+" 点。";
+                if(best.DrawTenpaiCredit>0)detail.Text="预计最后一切，保留听牌。流局时比未听至少多 2500 点。";
+                foreach(var a in choices)AddRow(Tiles.Name(a.Tile),a);
+            }
+        }
+        PaintTiles(f,b,choices.Count>0?choices[0].Index:-1);
+    }
+    void AddRow(string first,Choice a){
+        bool estimate=first!="待摸牌";
+        var row=new ListViewItem(new[]{first,Distance(a.Distance),a.Outs+" 枚",estimate?a.WinChance.ToString("P1"):"—",
+            estimate&&a.WinChance>0?a.WinPoints.ToString("F0"):"—",estimate?a.Expected.ToString("F0"):"—",
+            estimate&&current.Riichi.Skip(1).Any(r=>r)?a.ExpectedLoss.ToString("F0"):"—",estimate?a.Adjusted.ToString("F0"):"—",Names(a.Draws)});
+        row.ToolTipText=Names(a.Draws);
+        if(estimate&&current.Riichi.Skip(1).Any(r=>r))row.ToolTipText+="　对立直家的本切估计放铳率 "+a.DealInChance.ToString("P1");
+        if(a.NextOuts>0)row.ToolTipText+="　一向听平均进张 "+a.NextOuts.ToString("F1")+" 枚";
+        if(a.PreferDama)row.ToolTipText+="　默听最低荣和 "+a.MinimumDamaRon+" 点";
+        if(a.DrawTenpaiCredit>0)row.ToolTipText+="　流局听牌相对未听 +"+a.DrawTenpaiCredit+" 点";
+        if(table.Items.Count==0)row.BackColor=Color.FromArgb(235,245,235);table.Items.Add(row);
+    }
+    void PaintTiles(Frame f,Bitmap original,int selected){
+        var view=new Bitmap(924,105);
+        using(var g=Graphics.FromImage(view))using(var font=F(10,true)){
+            g.Clear(Color.FromArgb(226,233,223));
+            for(int i=0;i<f.Row.Count;i++){
+                var t=f.Row[i];int x=12+i*64;var dest=new Rectangle(x,6,55,76);
+                if(!t.Accepted){g.FillRectangle(Brushes.WhiteSmoke,dest);g.DrawString("待识别",font,Brushes.DimGray,x+4,36);continue;}
+                if(original!=null&&!t.Face.IsEmpty)g.DrawImage(original,dest,t.Face,GraphicsUnit.Pixel);
+                else g.DrawImage(atlas,dest,new Rectangle(t.Id%9*88+2,t.Id/9*142+15,84,125),GraphicsUnit.Pixel);
+                if(i==selected)using(var pen=new Pen(Green,3))g.DrawRectangle(pen,dest);
+                if(f.Bonus(t.Id)>0)g.FillRectangle(Brushes.Goldenrod,dest.Left,dest.Bottom-4,dest.Width,4);
+                g.DrawString(t.Accepted?Tiles.Name(t.Id):"？",font,t.Accepted?Brushes.DarkSlateGray:Brushes.DarkRed,x,82);
+            }
+        }
+        var old=strip.Image;strip.Image=view;if(old!=null)old.Dispose();
+    }
+    void Arm(bool click){
+        Stop("");hotkey=Desktop.RegisterHotKey(Handle,1,0,119);
+        if(click&&!hotkey){status.Text="F8 已被占用。请释放该快捷键，再开启自动切牌。";return;}
+        resetKey=Desktop.RegisterHotKey(Handle,2,0x4000,118);
+        running=true;automatic=click;binding=true;pilot.Reset();lastKey=recentOffer="";simulate.Enabled=pick.Enabled=false;
+        nextSearch=DateTime.MinValue;timer.Interval=200;status.Text="正在查找雀魂窗口…";timer.Start();
+    }
+    bool BindGame(){
+        var front=Desktop.GetForegroundWindow();
+        if(front!=Handle&&Desktop.Game(front)){
+            target=front;binding=false;lastBounds=Rectangle.Empty;
+            Log("已绑定 "+Desktop.Title(target));return true;
+        }
+        if(LogFolder!=null&&DateTime.UtcNow>=attachUntil){Stop("等待雀魂前台窗口超时。");return false;}
+        if(DateTime.UtcNow<nextSearch)return false;
+        nextSearch=DateTime.UtcNow.AddSeconds(1);
+        var games=Desktop.FindGames();games.Remove(Handle);
+        if(games.Count==1){
+            status.Text="已找到 "+Desktop.Title(games[0])+"，等待游戏进入前台。";
+            if(front==Handle&&lastOffered!=games[0]){
+                lastOffered=games[0];Desktop.Activate(games[0]);
+            }
+        }else{
+            lastOffered=IntPtr.Zero;
+            status.Text=games.Count==0?"正在等待雀魂窗口打开。":"检测到多个雀魂窗口，请切到要使用的牌桌。";
+        }
+        return false;
+    }
+    protected override void WndProc(ref Message m){
+        if(m.Msg==0x312&&m.WParam.ToInt32()==2){ResetTable();return;}
+        if(m.Msg==0x312 && m.WParam.ToInt32()==1){Stop("F8 已停止监控和自动切牌。");return;}base.WndProc(ref m);
+    }
+    Frame ReadTable(Bitmap b){
+        var f=vision.Read(b);f.Buttons=buttonReader.Read(b,out f.PossiblePrompt);return f;
+    }
+    public static string DescribeOffer(Frame f,Move move,TablePilot pilot){
+        if(f.Replay)return "";
+        string menu=string.Join(" / ",f.Buttons.Where(h=>h.Kind<=Command.Pass).OrderBy(h=>h.Area.Left).Select(h=>Hit.Name(h.Kind)));
+        if(pilot.NeedsManual&&menu!="")return menu+"　·　按钮仍在，请手动选择";
+        string hint=pilot.Hint;
+        if(menu=="")return hint??"";
+        return menu+"　·　"+(!string.IsNullOrEmpty(hint)?hint:move==null?"请手动选择":"建议"+Hit.Name(move.Kind));
+    }
+    void Tick(){
+        try{
+            timer.Interval=200;
+            if(binding&&!BindGame())return;
+            if(Desktop.GetForegroundWindow()!=target||!Desktop.Game(target)){
+                resumeAuto=automatic;Stop("目标窗口已切换。点击重置可清空本局并重新连接。"+(recentOffer==""?"":Environment.NewLine+"上次操作　"+recentOffer));interrupted=true;return;
+            }
+            Rectangle bounds=Desktop.Bounds(target);
+            if(bounds!=lastBounds){pilot.Moved();scenes.Reset();lastKey="";lastBounds=bounds;}
+            using(var b=Desktop.Capture(bounds)){
+                bool changed;
+                Frame f=pilot.Repair(b,vision,scenes.Read(b,ReadTable,out changed));
+                bool result=f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish||h.Kind==Command.Ended);
+                if(result){
+                    rivers.Reset();scenes.Reset();vision.ClearBoardCache();
+                    if(current.Row.Count!=0)ShowFrame(new Frame(),"本局结束",null);
+                }else {rivers.Update(f);rivers.ObserveGlints(f,b);}
+                if(LogFolder!=null&&(DateTime.Now-lastSample).TotalSeconds>=3){
+                    lastSample=DateTime.Now;
+                    Log("画面 "+f.Row.Count+" 张 / "+(f.Valid?"已识别":"待识别")+" / "+string.Join(",",f.Buttons.Select(h=>Hit.Name(h.Kind))));
+                }
+                string origin=automatic?"自动打本场":"观察窗口";
+                if(f.Buttons.Any(h=>h.Kind==Command.Ended)){Stop("雀魂提示之前的对局已结束。");return;}
+                if(!result&&(f.Replay!=current.Replay||(f.Valid?f.AnalysisKey!=lastKey:changed)))ShowFrame(f,origin,b);
+                if(f.Replay&&automatic){Stop("检测到牌谱回放，自动切牌已停止。");return;}
+                pilot.Observe(f);
+                var move=pilot.Plan(b,vision,f);
+                string prompt=DescribeOffer(f,move,pilot);tip.Display(bounds,prompt);
+                if(prompt!="")recentOffer=prompt;
+                string action=move!=null?(move.Kind==Command.Discard?"切牌":Hit.Name(move.Kind)):
+                    f.Valid&&f.Waiting?"手牌已读，等待摸牌或鸣牌提示":"等待读到稳定的操作或手牌";
+                if(!automatic||!pilot.Ready(move,f,true)){
+                    status.Text=origin+"  ·  "+(prompt!=""?prompt:action)+"     F8 停止";return;
+                }
+                // Re-read the live geometry after strategy evaluation to account
+                // for a moved window, a transition, or a click by the user.
+                if(Desktop.Bounds(target)!=bounds||Desktop.GetForegroundWindow()!=target)return;
+                using(var check=Desktop.Capture(bounds)){
+                    Frame fresh=pilot.Repair(check,vision,ReadTable(check));
+                    rivers.Project(fresh);
+                    var verify=pilot.Plan(check,vision,fresh);
+                    if(verify==null||verify.Key!=move.Key||!move.Area.Contains(verify.Area.X+verify.Area.Width/2,verify.Area.Y+verify.Area.Height/2)){
+                        if(prompt!="")tip.Display(bounds,"画面已变化，请确认当前选项");return;
+                    }
+                    string reason;
+                    if(!Desktop.Click(target,bounds,verify.Area,out reason)){
+                        status.Text=reason;Log(reason);if(prompt!=""){recentOffer="请手动"+Hit.Name(verify.Kind)+"　·　"+reason;tip.Display(bounds,recentOffer);}timer.Interval=100;return;
+                    }
+                    timer.Interval=200;
+                    pilot.Sent(verify,fresh,check);
+                    if(verify.Kind<=Command.Pass)recentOffer="已发送"+Hit.Name(verify.Kind)+"点击，等待牌桌响应。";
+                    Log("点击 "+Hit.Name(verify.Kind)+(verify.Kind==Command.Discard&&verify.Index>=0&&verify.Index<fresh.Row.Count?" "+Tiles.Name(fresh.Row[verify.Index].Id):"")+" "+verify.Area.Location);
+                    if(verify.Kind==Command.Finish){Stop("已点击终局确认，本场自动操作结束。");return;}
+                    status.Text="已点击"+Hit.Name(verify.Kind)+"。";
+                }
+            }
+        }catch(Exception ex){Stop("本次监控已停止。"+ex.Message);}
+    }
+}
+static class Program {
+    [STAThread] static void Main(string[] args){
+        Desktop.SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+        using(var app=new Desk()){
+            if(args.Length==2&&args[0]=="--test-current"){
+                app.LogFolder=Path.GetFullPath(args[1]);Directory.CreateDirectory(app.LogFolder);
+                app.WindowState=FormWindowState.Minimized;
+                app.Shown+=delegate{app.FollowCurrent();};
+            }
+            Application.Run(app);
+        }
+    }
+}
+}
