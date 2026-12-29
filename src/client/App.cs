@@ -351,6 +351,7 @@ public partial class Desk : Form {
     }
     Frame ReadTable(Bitmap b){
         var f=vision.Read(b);f.Buttons=buttonReader.Read(b,out f.PossiblePrompt,f);
+        vision.RecheckSideRanks(b,f);
         vision.RecheckOfferFaces(b,f);
         vision.RecheckDrawCounts(b,f);
         return f;
@@ -362,6 +363,7 @@ public partial class Desk : Form {
             // against this same capture without modifying the cached lists.
             current.Rivers=current.Rivers.ToList();
             current.UnreadRiverPlaces=current.UnreadRiverPlaces.ToList();
+            vision.RecheckSideRanks(image,current);
             vision.RecheckOfferFaces(image,current);
             vision.RecheckDrawCounts(image,current);
         }

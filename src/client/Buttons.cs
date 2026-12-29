@@ -218,7 +218,8 @@ public class ButtonReader {
         double correlation=cross/Math.Sqrt(variance*p.Variance);
         return correlation>=.70?60*(1-correlation)/.30:1000;
     }
-    static bool HasUnlabelledPlate(byte[] data,List<Hit> labels,Rectangle view){
+    struct Plate {public int X,Y,Color;}
+    static IEnumerable<Plate> UnlabelledPlates(byte[] data,List<Hit> labels,Rectangle view){
         for(int y=263;y<298;y+=2){
             int start=110,last=0;
             for(int x=start;x<=490;x++){
@@ -234,12 +235,56 @@ public class ButtonReader {
                         if(PlateColor(data,3*(W*(y+6)+xx))!=last)edge++;
                     }
                     if(ink>=12&&edge>=9&&!labels.Any(h=>Math.Abs((h.Area.Left+h.Area.Width/2-view.Left)*W/view.Width-cx)<35&&
-                        Math.Abs((h.Area.Top+h.Area.Height/2-view.Top)*H/view.Height-y)<33))return true;
+                        Math.Abs((h.Area.Top+h.Area.Height/2-view.Top)*H/view.Height-y)<33))
+                        yield return new Plate{X=cx,Y=y,Color=last};
                 }
                 start=x;last=color;
             }
         }
-        return false;
+    }
+    // A closed hand can offer both kan and riichi. The extra button can
+    // be offset from the normal grid. Use the observed plate to localize
+    // the search, never synthesize a kan button from four tiles.
+    Hit ReadDrawKan(byte[] data,Rectangle view,List<Hit> labels,Frame f,Plate[] plates){
+        if(f.Replay||!f.Valid||f.Waiting||!f.Closed||f.Riichi[0]||labels.Count!=2||
+           !labels.Any(h=>h.Kind==Command.Pass)||!labels.Any(h=>h.Kind==Command.Riichi)||
+           Tiles.Counts(f.Ids).Count(c=>c==4)!=1)return null;
+        var reach=labels.Single(h=>h.Kind==Command.Riichi).Area;
+        int x0=(reach.Left+reach.Width/2-view.X)*W/view.Width;
+        int y0=(reach.Top+reach.Height/2-view.Y)*H/view.Height;
+        var region=plates.Where(p=>p.X<x0-45&&p.X>=x0-156&&Math.Abs(p.Y-y0)<=32).ToArray();
+        // A dim glyph may miss the bright-ink test entirely. Still require
+        // the purple plate and positive glyph match together on this row.
+        if(region.Length==0&&plates.Length>0)return null;
+        int xMin=region.Length==0?x0-146:region.Min(q=>q.X)-29;
+        int xMax=region.Length==0?x0-60:region.Max(q=>q.X)+29;
+        double best=1000;
+        Hit answer=null;
+        foreach(var p in patterns.Where(p=>p.Glyph&&p.Kind==Command.Kan)){
+            int left=Math.Max(0,xMin-p.Width/2);
+            int right=Math.Min(W-p.Width,xMax-p.Width/2);
+            for(int x=left;x<=right;x++){
+                int cx=x+p.Width/2;
+                if(x0-cx<60||x0-cx>146)continue;
+                for(int y=Math.Max(0,y0-p.Height/2-11);y<=Math.Min(H-p.Height-6,y0-p.Height/2+11);y++){
+                    int pos=3*(W*y+x);
+                    double score=KanGlyphScore(data,pos,p);
+                    if(score>=best)continue;
+                    int purple=0;
+                    for(int dy=p.Height*3/4;dy<p.Height+5;dy+=2)for(int dx=0;dx<p.Width;dx+=2){
+                        int k=pos+3*(W*dy+dx);
+                        if(data[k]>data[k+1]+18&&data[k+2]>data[k+1]+26)purple++;
+                    }
+                    if(purple<18)continue;
+                    best=score;
+                    answer=new Hit{Kind=Command.Kan,ContrastRecovered=true,Error=score,
+                        Area=new Rectangle(view.X+x*view.Width/W,view.Y+y*view.Height/H,
+                            p.Width*view.Width/W,p.Height*view.Height/H)};
+                }
+            }
+        }
+        f.RecordRecovery("暗杠字形"+(answer==null?"待定":("通过~"+(int)best)));
+        return answer;
     }
     void RecoverCalls(byte[] data,Rectangle view,Hit pass,Dictionary<Command,Hit> seen){
         int px=(pass.Area.Left+pass.Area.Width/2-view.X)*W/view.Width;
@@ -378,7 +423,7 @@ public class ButtonReader {
         Hit pass;
         if(seen.TryGetValue(Command.Pass,out pass))RecoverCalls(data,view,pass,seen);
         if(context!=null&&context.Valid&&context.Waiting&&
-           (!seen.ContainsKey(Command.Pass)||seen.Count==1||HasUnlabelledPlate(data,seen.Values.ToList(),view)))
+           (!seen.ContainsKey(Command.Pass)||seen.Count==1||UnlabelledPlates(data,seen.Values.ToList(),view).Any()))
             RecoverPromptRow(data,view,seen);
         // Variants from the same source rectangle must agree on its meaning.
         var distinct=new List<Hit>();
@@ -386,8 +431,21 @@ public class ButtonReader {
             var point=new Point(hit.Area.X+hit.Area.Width/2,hit.Area.Y+hit.Area.Height/2);
             if(!distinct.Any(h=>h.Area.Contains(point)))distinct.Add(hit);
         }
-        possible=(countdown&&possible&&distinct.Count==0)||
-            ((countdown||distinct.Any(h=>h.Kind==Command.Pass))&&HasUnlabelledPlate(data,distinct,view));
+        possible=countdown&&possible&&distinct.Count==0;
+        if(countdown||distinct.Any(h=>h.Kind==Command.Pass)){
+            var unknown=UnlabelledPlates(data,distinct,view).ToArray();
+            if(context!=null){
+                var kan=ReadDrawKan(data,view,distinct,context,unknown);
+                if(kan!=null){
+                    distinct.Add(kan);
+                    unknown=UnlabelledPlates(data,distinct,view).ToArray();
+                }
+                if(unknown.Length>0)context.RecordRecovery("按钮待定[640x360]"+
+                    string.Join(",",unknown.GroupBy(p=>new{X=p.X/20,p.Color}).Take(4)
+                        .Select(g=>g.First().X+"."+g.First().Y+"#"+g.Key.Color)));
+            }
+            possible|=unknown.Length>0;
+        }
         return distinct;
     }
 }

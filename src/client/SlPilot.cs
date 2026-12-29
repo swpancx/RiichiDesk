@@ -57,8 +57,8 @@ public partial class TablePilot {
             move.ResponseKey=prediction.offerKey;
             move.DrawReview=f.DrawReview;
             move.ReviewedPlace=f.ReviewedPlace;
-            move.NeedsConfirmation=f.DrawReview!=""||window==Window.Response&&
-                (f.OfferReread||!f.Rivers.Any(t=>t.Seat!=0&&t.Highlighted)||f.Buttons.Any(h=>h.ContrastRecovered));
+            move.NeedsConfirmation=f.DrawReview!=""||f.RankReviewed||f.Buttons.Any(h=>h.ContrastRecovered)||
+                window==Window.Response&&(f.OfferReread||!f.Rivers.Any(t=>t.Seat!=0&&t.Highlighted));
             if(command==Command.Chi||command==Command.Pon){
                 var selected=prediction.candidates.Single(c=>c[0]==best);
                 move.CalledId=selected[1];

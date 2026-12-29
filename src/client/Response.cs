@@ -31,6 +31,7 @@ public partial class Frame {
 }
 public partial class TablePilot {
     Frame lastResponseView,markedView;
+    bool interruptedPanel;
     RiverTile recentDiscard;
     DateTime lastResponseAt,discardAt;
     static bool CallButton(Command k){return k==Command.Chi||k==Command.Pon||k==Command.Kan;}
@@ -50,12 +51,15 @@ public partial class TablePilot {
     static bool EndOfRiver(Frame f,RiverTile t){
         return !f.Rivers.Concat(f.UnreadRiverPlaces).Any(r=>r.Seat==t.Seat&&RiverLedger.LaterPlace(r,t));
     }
-    void ClearResponse(){lastResponseView=markedView=null;recentDiscard=null;}
+    void ClearResponse(){lastResponseView=markedView=null;recentDiscard=null;interruptedPanel=false;}
     static IEnumerable<RiverTile> Places(Frame f){
         return f.Rivers.Concat(f.UnreadRiverPlaces).Concat(f.PastPlaces);
     }
     static bool SameMenu(Frame a,Frame b){
-        if(!SameTurn(a,b)||!CallPanel(a)||!CallPanel(b)||a.PossiblePrompt||b.PossiblePrompt||
+        return CallPanel(b)&&AlignedMenu(a,b);
+    }
+    static bool AlignedMenu(Frame a,Frame b){
+        if(!SameTurn(a,b)||!CallPanel(a)||a.PossiblePrompt||b.PossiblePrompt||
            a.Buttons.Count!=b.Buttons.Count)return false;
         return a.Buttons.All(h=>b.Buttons.Any(k=>h.Kind==k.Kind&&
             h.Area.Contains(k.Area.X+k.Area.Width/2,k.Area.Y+k.Area.Height/2)));
@@ -64,6 +68,18 @@ public partial class TablePilot {
     void TrackResponse(Frame f){
         var now=DateTime.UtcNow;
         if(f.Replay||!f.Valid||!f.Waiting||f.Riichi[0]||f.Buttons.Any(h=>h.Kind>Command.Pass)){
+            // A low-confidence hand frame must never authorize a click.
+            // Keep the earlier evidence through one such frame only when
+            // the same button row and physical discard are still visible.
+            if(!interruptedPanel&&!f.Valid&&!f.Replay&&f.Waiting&&!f.Riichi[0]&&
+                recentDiscard!=null&&recentDiscard.Id>=0&&(now-lastResponseAt).TotalSeconds<=1.6&&
+                AlignedMenu(lastResponseView,f)&&f.Row.Count(t=>!t.Accepted)==1&&
+                f.Rivers.Count(t=>t.Id==recentDiscard.Id&&RiverLedger.SamePlace(t,recentDiscard))==1&&
+                EndOfRiver(f,recentDiscard)&&!f.Rivers.Concat(f.UnreadRiverPlaces).Any(t=>t.Highlighted&&
+                    !RiverLedger.SamePlace(t,recentDiscard))&&
+                f.Rivers.All(t=>Places(lastResponseView).Any(p=>RiverLedger.SamePlace(t,p)&&(p.Id<0||t.Id==p.Id)))){
+                interruptedPanel=true;f.RecordRecovery("手牌单帧待复核");return;
+            }
             // A brief low-confidence glyph between a stable waiting hand
             // and a new prompt must not erase the pre-discard position map.
             // Never keep the offer itself, and never advance the clock here.
@@ -74,6 +90,7 @@ public partial class TablePilot {
             }
             ClearResponse();return;
         }
+        interruptedPanel=false;
         if(!SameTurn(lastResponseView,f)||(now-lastResponseAt).TotalSeconds>1.6)ClearResponse();
         if(lastResponseView!=null&&CallPanel(lastResponseView)&&(!CallPanel(f)||f.PossiblePrompt||
             !lastResponseView.Buttons.Select(h=>h.Kind).OrderBy(t=>t).SequenceEqual(f.Buttons.Select(h=>h.Kind).OrderBy(t=>t)))){
@@ -136,6 +153,27 @@ public partial class TablePilot {
             f.PastPlaces[i].Id==recentDiscard.Id&&RiverLedger.SamePlace(f.PastPlaces[i],recentDiscard)).ToArray();
         return slots.Length==1?f.WithRecoveredOffer(slots[0]):null;
     }
+    // If the glow was never seen (including a reset mid-panel), a pon
+    // can only concern a current end, never another pair in our hand.
+    // Require a single readable end for ALL opponents. A missing, later
+    // or overlapping slot makes this evidence insufficient.
+    static RiverTile UniquePonEnd(Frame f){
+        if(f.Buttons.Count!=2||!f.Buttons.Any(h=>h.Kind==Command.Pon)||
+            f.PastPlaces.Length!=f.PastRiver.Length||f.Known.Max()>4)return null;
+        var counts=Tiles.Counts(f.Ids);
+        RiverTile match=null;
+        for(int seat=1;seat<=3;seat++){
+            var places=Places(f).Where(t=>t.Seat==seat).ToArray();
+            var ends=f.Rivers.Where(t=>t.Seat==seat&&t.Id>=0&&!t.Position.IsEmpty&&
+                places.All(r=>r==t||RiverLedger.LaterPlace(t,r))).ToArray();
+            if(ends.Length!=1)return null;
+            var end=ends[0];
+            if(counts[Tiles.Base(end.Id)]<2)continue;
+            if(match!=null)return null;
+            match=end;
+        }
+        return match;
+    }
     Prediction ReadResponse(Frame f){
         if(!CallPanel(f)||f.PossiblePrompt)return Prediction.Skip("ui");
         if(policy==null)return Prediction.Skip("model");
@@ -151,12 +189,17 @@ public partial class TablePilot {
             if(same.Length==1)target=same[0];
             else if((recovered=RecoverMarked(f))!=null)target=recentDiscard;
         }
+        bool byEnds=false;
+        if(target==null&&incomplete.Length==0&&recentDiscard==null&&
+            !f.Rivers.Concat(f.UnreadRiverPlaces).Any(t=>t.Highlighted)){
+            target=UniquePonEnd(f);byEnds=target!=null;
+        }
         if(target!=null){
             var result=Decide.Run(policy,strategy,recovered??(target.Highlighted?f:f.WithOffer(target)),Window.Response);
             var anchor=recentDiscard!=null&&recentDiscard.Id==target.Id&&RiverLedger.SamePlace(recentDiscard,target)
                 ?recentDiscard:target;
             result.offerKey=PanelKey(f)+"|"+OfferId(target)+"@"+anchor.Position.X+"."+anchor.Position.Y;
-            result.evidence=(recovered!=null?"同位置高亮复核":target.Highlighted?"来牌高亮":"牌河新增")+" "+Tiles.Name(target.Id);
+            result.evidence=(byEnds?"三家河尾唯一可碰":recovered!=null?"同位置高亮复核":target.Highlighted?"来牌高亮":"牌河新增")+" "+Tiles.Name(target.Id);
             return result;
         }
         // An outline supplies a seat and a slot, even when the glyph is
