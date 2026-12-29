@@ -11,7 +11,7 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion(RiichiDesk.Release.Display)]
 
 namespace RiichiDesk {
-internal static class Release { public const string Version="2.1.0.1", Display="2.1"; }
+internal static class Release { public const string Version="2.1.0.2", Display="2.1"; }
 sealed class TableHint : Form {
     public TableHint(){
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
@@ -32,10 +32,15 @@ sealed class TableHint : Form {
         int width=Math.Min(game.Width,Math.Max(180,size.Width+24)),height=size.Height+12;
         int top=game.Top-height;
         int left=game.Left+(game.Width-width)/2;
-        if(top<Screen.FromRectangle(game).WorkingArea.Top){
-            width=Math.Min(width,Math.Max(100,(int)(game.Width*.205)));
-            height=TextRenderer.MeasureText(message,Font,new Size(width-12,int.MaxValue),TextFormatFlags.WordBreak).Height+12;
-            left=game.Left+(int)(game.Width*.145);top=game.Top+(int)(game.Height*.64);
+        var screen=Screen.FromRectangle(game).WorkingArea;
+        if(top<screen.Top){
+            // Stay clear of the response and combination rows during recapture.
+            if(game.Bottom+height<=screen.Bottom)top=game.Bottom;
+            else{
+                width=Math.Min(width,Math.Max(120,game.Width/2));
+                height=Math.Min(game.Height/8,TextRenderer.MeasureText(message,Font,new Size(width-12,int.MaxValue),TextFormatFlags.WordBreak).Height+12);
+                left=game.Left+(game.Width-width)/2;top=game.Top;
+            }
         }
         var bounds=new Rectangle(left,top,width,height);
         if(Bounds!=bounds)Bounds=bounds;
@@ -103,7 +108,8 @@ public partial class Desk : Form {
         pilot=new TablePilot(strategy);
         Text="日麻手牌助手 "+Release.Display+" 版 · SL";BackColor=Paper;ForeColor=Ink;Font=F(10);AutoScaleMode=AutoScaleMode.None;
         ClientSize=new Size(980,680);MinimumSize=new Size(940,675);StartPosition=FormStartPosition.CenterScreen;
-        var title=new Label();LabelAt(title,Text,26,15,452,45,21,true);
+        var title=new Label();LabelAt(title,Text,26,15,334,45,19,true);
+        SetupDiagnostics();
         AddButton("只开自动和牌",490,22,136,delegate{Arm(true,true);},false);
         AddButton("出牌记录",774,64,136,ShowDecisions,false);
         var policyLabel=new Label();LabelAt(policyLabel,"九种九牌",640,32,80,28,11,true);
@@ -169,6 +175,7 @@ public partial class Desk : Form {
         var b=new Button();StyleButton(b,t,x,y,w,accent);b.Click+=delegate{click();};
     }
     void Stop(string message){
+        if(running)TraceEvent("停止",string.IsNullOrEmpty(message)?"监控结束":message);
         modelChoice.Enabled=true;
         interrupted=false;
         tip.Hide();running=false;binding=false;automatic=false;timer.Stop();target=lastOffered=IntPtr.Zero;scenes.Reset();rivers.Reset();vision.ClearBoardCache();
@@ -179,6 +186,8 @@ public partial class Desk : Form {
         if(LogFolder!=null&&message!="")BeginInvoke(new Action(Close));
     }
     void ResetTable(){
+        TraceEvent("重置","清空当前牌桌和待执行动作，保留日志及模型");
+        wasPanel=false;watchKey="";
         bool reconnect=interrupted;
         tip.Hide();pilot.Reset();scenes.Reset();rivers.Reset();vision.ClearBoardCache();lastBounds=Rectangle.Empty;recentOffer="";
         shownSL="";
@@ -197,6 +206,7 @@ public partial class Desk : Form {
                     var f=ReadTable(b);ShowFrame(f,"截图  ·  "+Path.GetFileName(dialog.FileName),b);
                     var review=new TablePilot(strategy);review.ChangePolicy(pilot.policy);review.Observe(f);
                     var plan=review.Plan(b,vision,f);if(!f.Replay)DisplaySL(review,f,b,plan);
+                    frameNo++;TraceFrame("导入",f,plan,review,"仅分析",0,b.Size);
                     string prompt=DescribeOffer(f,plan,review);
                     status.Text=prompt!=""?prompt:"本地截图分析。进张已扣除手牌、各家已识别的面子和舍牌。";
                 }
@@ -309,6 +319,8 @@ public partial class Desk : Form {
         if(click&&!hotkey){status.Text="F8 已被占用。请释放该快捷键，再开启自动操作。";return;}
         resetKey=Desktop.RegisterHotKey(Handle,2,0x4000,118);
         running=true;automatic=click;binding=true;pilot.Reset();lastKey=recentOffer="";simulate.Enabled=pick.Enabled=modelChoice.Enabled=false;
+        frameNo=0;wasPanel=false;watchKey="";
+        TraceEvent("启动",(onlyWin?"仅自动和牌":click?"自动打本场":"仅观察")+" 模型="+modelChoice.Text);
         nextSearch=DateTime.MinValue;timer.Interval=200;status.Text="正在查找雀魂窗口…";timer.Start();
     }
     bool BindGame(){
@@ -355,6 +367,8 @@ public partial class Desk : Form {
                 resumeAuto=automatic;Stop("目标窗口已切换。点击重置可清空本局并重新连接。"+(recentOffer==""?"":Environment.NewLine+"上次操作　"+recentOffer));interrupted=true;return;
             }
             Rectangle bounds=Desktop.Bounds(target);
+            frameNo++;
+            var clock=System.Diagnostics.Stopwatch.StartNew();
             if(bounds!=lastBounds){pilot.Moved();scenes.Reset();lastKey="";lastBounds=bounds;}
             using(var b=Desktop.Capture(bounds)){
                 bool changed;
@@ -382,26 +396,34 @@ public partial class Desk : Form {
                 string action=move!=null?(move.Kind==Command.Discard?"切牌":Hit.Name(move.Kind)):
                     switchOnly?(pilot.AutoWinStatus==""?"等待开局并识别左侧「和」":"其他操作由你完成"):
                     f.Valid&&f.Waiting?"手牌已读，等待摸牌或鸣牌提示":"等待读到稳定的操作或手牌";
-                if(!automatic||!pilot.Ready(move,f,true)){
+                bool ready=automatic&&pilot.Ready(move,f,true);
+                string decision=!automatic?"仅观察":ready?"等待复核":move==null?"未执行":"等待稳定或防重复";
+                TraceFrame("识别",f,move,pilot,decision,clock.ElapsedMilliseconds,b.Size);
+                if(!ready){
                     status.Text=origin+"  ·  "+(prompt!=""?prompt:action)+"     F8 停止";return;
                 }
                 // Re-read the live geometry after strategy evaluation to account
                 // for a moved window, a transition, or a click by the user.
-                if(Desktop.Bounds(target)!=bounds||Desktop.GetForegroundWindow()!=target)return;
+                if(Desktop.Bounds(target)!=bounds||Desktop.GetForegroundWindow()!=target){
+                    TraceEvent("取消","焦点或窗口位置改变");return;
+                }
                 using(var check=Desktop.Capture(bounds)){
                     Frame fresh=pilot.Repair(check,vision,ReadTable(check));
                     rivers.Project(fresh);
                     var verify=pilot.PlanAutomatic(check,vision,fresh,switchOnly);
                     DisplaySL(pilot,fresh,check,verify);
-                    if(switchOnly&&(verify==null||verify.Kind!=Command.EnableWin))return;
-                    if(verify==null||verify.Key!=move.Key||!move.Area.Contains(verify.Area.X+verify.Area.Width/2,verify.Area.Y+verify.Area.Height/2)){
+                    string mismatch=TablePilot.Recheck(move,verify,switchOnly);
+                    TraceFrame("复核",fresh,verify,pilot,mismatch==""?"通过":mismatch,clock.ElapsedMilliseconds,check.Size);
+                    if(mismatch!=""){
                         if(prompt!="")tip.Display(bounds,"画面已变化，请确认当前选项");return;
                     }
                     string reason;
                     if(!Desktop.Click(target,bounds,verify.Area,out reason)){
+                        TraceEvent("点击失败",Hit.Name(verify.Kind)+" "+reason);
                         status.Text=reason;Log(reason);if(prompt!=""){recentOffer="请手动"+Hit.Name(verify.Kind)+"　·　"+reason;tip.Display(bounds,recentOffer);}timer.Interval=100;return;
                     }
                     timer.Interval=200;
+                    TraceEvent("点击已发出",Hit.Name(verify.Kind)+" "+BoundsText(verify.Area)+" 耗时="+clock.ElapsedMilliseconds+"ms，等待牌桌确认");
                     RecordDiscard(fresh,verify);
                     pilot.Sent(verify,fresh,check);
                     if(verify.Kind<=Command.Pass)recentOffer="已发送"+Hit.Name(verify.Kind)+"点击，等待牌桌响应。";
@@ -410,7 +432,10 @@ public partial class Desk : Form {
                     status.Text="已点击"+Hit.Name(verify.Kind)+"。";
                 }
             }
-        }catch(Exception ex){Stop("本次监控已停止。"+ex.Message);}
+        }catch(Exception ex){
+            TraceEvent("监控异常",ex.GetType().Name+" "+(ex.TargetSite==null?"":ex.TargetSite.Name));
+            Stop("本次监控已停止。"+ex.Message);
+        }
     }
 }
 static class Program {

@@ -48,7 +48,11 @@ public partial class TablePilot {
         }else if(lastResponseView!=null){
             var prev=lastResponseView.Rivers.Concat(lastResponseView.UnreadRiverPlaces).ToList();
             var added=f.Rivers.Concat(f.UnreadRiverPlaces).Where(t=>!prev.Any(p=>RiverLedger.SamePlace(t,p))).ToArray();
-            if(added.Length!=0){
+            // Reappearing faces already accounted for in the ledger are not new
+            // discards. Do not refresh their age or replace the pending offer.
+            bool rediscovered=added.Length>0&&lastResponseView.PastRiver.Length>0&&
+                lastResponseView.RiverIds.OrderBy(id=>id).SequenceEqual(f.RiverIds.OrderBy(id=>id));
+            if(added.Length!=0&&!rediscovered){
                 var t=added[0];
                 bool clean=added.Length==1&&t.Seat!=0&&t.Id>=0&&EndOfRiver(f,t)&&
                     prev.All(p=>f.Rivers.Concat(f.UnreadRiverPlaces).Any(r=>RiverLedger.SamePlace(p,r)));
@@ -59,7 +63,10 @@ public partial class TablePilot {
     }
     static string OfferId(RiverTile r){return r.Seat+"."+Tiles.Base(r.Id);}
     static string PanelKey(Frame f){
-        return string.Join(",",f.Buttons.Select(h=>h.Kind).OrderBy(k=>k))+"|"+f.Rivers.Count+"."+f.PastRiver.Length;
+        // Ledger.Project moves a temporarily unreadable tile from Rivers to PastRiver.
+        // Canonicalise the full multiset, not its frame-dependent partition.
+        return string.Join(",",f.Buttons.Select(h=>h.Kind).OrderBy(k=>k))+"|"+
+            string.Join(",",f.RiverIds.OrderBy(id=>id));
     }
     Prediction ReadResponse(Frame f){
         if(!CallPanel(f)||f.PossiblePrompt)return Prediction.Skip("ui");

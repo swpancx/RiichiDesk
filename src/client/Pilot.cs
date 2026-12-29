@@ -302,6 +302,14 @@ public partial class TablePilot {
         }
         return CutSL(f,forbidden);
     }
+    public static string Recheck(Move initial,Move fresh,bool onlyWin){
+        if(initial==null||fresh==null)return "复核时已无动作";
+        if(onlyWin&&fresh.Kind!=Command.EnableWin)return "仅允许自动和牌开关";
+        if(initial.Key!=fresh.Key)return "手牌、按钮、来牌或模型选择已变化";
+        if(!initial.Area.Contains(fresh.Area.X+fresh.Area.Width/2,fresh.Area.Y+fresh.Area.Height/2))
+            return "目标位置已变化";
+        return "";
+    }
     public bool Ready(Move m,Frame f){return Ready(m,f,false);}
     public bool Ready(Move m,Frame f,bool recapture){
         if(m==null){stable=0;stableKey="";return false;}

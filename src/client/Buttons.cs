@@ -339,8 +339,14 @@ public class ButtonReader {
         }
         bool countdown=HasCountdown(data);possible=false;
         bool opening=context!=null&&Strategy.NineTerminalsOpening(context);
-        foreach(var p in patterns){
-            if(p.Kind==Command.Abort&&!opening)continue;
+        // Search templates separately. Reduce in the original template order
+        // so ties and confidence gates remain identical on different CPUs.
+        var matches=new Hit[patterns.Count];
+        var possibleMatch=new bool[patterns.Count];
+        System.Threading.Tasks.Parallel.For(0,patterns.Count,
+          new System.Threading.Tasks.ParallelOptions{MaxDegreeOfParallelism=4},index=>{
+            var p=patterns[index];
+            if(p.Kind==Command.Abort&&!opening)return;
             bool result=p.Kind==Command.Round||p.Kind==Command.Finish;
             var region=p.Region;
             double best=1000;int bx=0,by=0;
@@ -351,17 +357,21 @@ public class ButtonReader {
                 double score=Score(data,x,y,p,threshold+15);
                 if(score<best){best=score;bx=x;by=y;}
             }
-            if(best>threshold+15)continue;
+            if(best>threshold+15)return;
             int cx=bx,cy=by;
             for(int y=Math.Max(0,cy-1);y<=Math.Min(H-p.Height,cy+1);y++)for(int x=Math.Max(0,cx-1);x<=Math.Min(W-p.Width,cx+1);x++){
                 double score=Score(data,x,y,p,threshold);
                 if(score<best){best=score;bx=x;by=y;}
             }
-            Hit prior;
-            if(countdown&&p.Kind<=Command.Pass&&by>=H*.65&&best<=threshold+15)possible=true;
-            if(best>threshold||(seen.TryGetValue(p.Kind,out prior)&&prior.Error<=best))continue;
-            seen[p.Kind]=new Hit{Kind=p.Kind,Error=best,Area=new Rectangle(view.X+bx*view.Width/W,view.Y+by*view.Height/H,
+            possibleMatch[index]=countdown&&p.Kind<=Command.Pass&&by>=H*.65&&best<=threshold+15;
+            if(best>threshold)return;
+            matches[index]=new Hit{Kind=p.Kind,Error=best,Area=new Rectangle(view.X+bx*view.Width/W,view.Y+by*view.Height/H,
                 Math.Max(1,p.Width*view.Width/W),Math.Max(1,p.Height*view.Height/H))};
+        });
+        possible=possibleMatch.Any(v=>v);
+        foreach(var h in matches){
+            Hit prior;
+            if(h!=null&&(!seen.TryGetValue(h.Kind,out prior)||h.Error<prior.Error))seen[h.Kind]=h;
         }
         if(HasDialog(data,1))return new List<Hit>{new Hit{Kind=Command.Ended}};
         if(seen.ContainsKey(Command.Resume)&&!HasDialog(data,0))seen.Remove(Command.Resume);

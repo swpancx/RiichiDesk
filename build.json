@@ -1,9 +1,9 @@
 {
-  "tag": "v2.1-fix",
+  "tag": "v2.1-diag",
   "sl": true,
   "models": false,
   "temporal": false,
-  "sha256": "d3378cb22ce4d32916aa71efa7af7dc72101899b9fcc7d9c2553a17b690cbe0c",
+  "sha256": "5bcf1ff8211fc4bc8b895b718db39f21b5e82515404fb82d5b2b76f92ca5b427",
   "sources": [
     "src/Desktop.cs",
     "src/client/TableState.cs",
@@ -16,6 +16,7 @@
     "src/client/Board.cs",
     "src/client/Buttons.cs",
     "src/client/Decide.cs",
+    "src/client/Diagnostics.cs",
     "src/client/HandAnalysis.cs",
     "src/client/ModelView.cs",
     "src/client/Pilot.cs",
