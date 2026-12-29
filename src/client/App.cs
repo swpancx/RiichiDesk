@@ -11,7 +11,7 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion(RiichiDesk.Release.Version)]
 
 namespace RiichiDesk {
-internal static class Release { public const string Version="1.4.0"; }
+internal static class Release { public const string Version="1.5.0"; }
 sealed class TableHint : Form {
     public TableHint(){
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
@@ -210,6 +210,7 @@ public class Desk : Form {
                 if(best.PreferDama)detail.Text+=" 建议默听，估计最低荣和 "+best.MinimumDamaRon+" 点。";
                 if(best.DrawTenpaiCredit>0)detail.Text+=" 余牌 "+f.EstimatedWall+" 张。已计入流局听牌收益，估值 "+best.DrawTenpaiCredit+" 点。";
                 detail.Text+=YakuNote(best);
+                if(!string.IsNullOrEmpty(best.Reason))detail.Text+=" "+best.Reason+"。";
                 foreach(var a in choices)AddRow(Tiles.Name(a.Tile),a);
             }
         }
@@ -236,6 +237,9 @@ public class Desk : Form {
         if(estimate&&(a.ExpectedLoss>0||current.Riichi.Skip(1).Any(r=>r)))row.ToolTipText+="　本切估计放铳率 "+a.DealInChance.ToString("P1");
         if(a.FirstWinCredit>0)row.ToolTipText+="　抢先和牌可少付对手自摸，估值 +"+a.FirstWinCredit.ToString("F0")+" 点";
         if(a.DeclarationCost>0)row.ToolTipText+="　追立时的立直棒及后续摸切估损 "+a.DeclarationCost.ToString("F0")+" 点";
+        if(!string.IsNullOrEmpty(a.Reason))row.ToolTipText+="　"+a.Reason;
+        if(a.FollowUpLoss>0)row.ToolTipText+="　通过本切后，后续防守估损 "+a.FollowUpLoss.ToString("F0")+" 点";
+        if(a.ExchangeGain>0)row.ToolTipText+="　同分比较用的换牌收益约 "+a.ExchangeGain.ToString("F0")+" 点";
         if(a.NextOuts>0)row.ToolTipText+="　一向听平均进张 "+a.NextOuts.ToString("F1")+" 枚";
         if(a.UpgradeOuts>0)row.ToolTipText+="　未进张时，改良后平均多 "+a.UpgradeOuts.ToString("F1")+" 枚有效牌";
         if(a.PreferDama)row.ToolTipText+="　默听最低荣和 "+a.MinimumDamaRon+" 点";

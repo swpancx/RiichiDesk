@@ -421,7 +421,57 @@ public partial class Strategy {
         }
         return result;
     }
+    // A narrow one-shanten can widen on a non-advancing draw. Price
+    // the first such exchange only, using actual tenpai payments and furiten.
+    Return WidenNarrow(Frame f,int[] c,int[] known,Choice a,int pool,int turns,int red,HashSet<int> discarded,int mask,Return direct){
+        if(a.Distance!=1||a.Outs>12||turns<4||pool<3||f.Riichi.Any(x=>x)||
+            (!f.Closed&&!f.Groups.Any(g=>Triplet(g)&&f.HonorHan(Tiles.Base(g.Ids[0]))>0)))return direct;
+        var baseline=new Return[turns];var gains=new Return[turns];
+        OneAway(f,c,known,a,pool,turns-1,red,discarded,mask,baseline);
+        int improved=0;
+        for(int draw=0;draw<34;draw++){
+            int live=4-known[draw];
+            if(live<=0||a.Draws.Contains(draw))continue;
+            known[draw]++;c[draw]++;
+            var lanes=new List<Choice>();
+            for(int cut=0;cut<34;cut++)if(c[cut]>0&&cut!=draw){
+                c[cut]--;
+                if(!DropsRed(cut,c,mask)&&f.Bonus(cut)<=f.Bonus(draw)&&Shanten(c,f.Open)==1){
+                    var next=Evaluate13(c,known,f.Open);
+                    if(next.Outs>=a.Outs+(f.Closed?1:3)||
+                        f.Closed&&next.Outs==a.Outs&&!next.Draws.SequenceEqual(a.Draws)){
+                        next.Tile=cut;lanes.Add(next);
+                    }
+                }
+                c[cut]++;
+            }
+            var best=(Return[])baseline.Clone();
+            foreach(var lane in lanes.OrderByDescending(l=>l.Outs).Take(2)){
+                c[lane.Tile]--;bool added=discarded.Add(lane.Tile);
+                var values=new Return[turns];
+                OneAway(f,c,known,lane,pool-1,turns-1,red,discarded,mask,values);
+                if(added)discarded.Remove(lane.Tile);c[lane.Tile]++;
+                for(int t=2;t<turns;t++)if(values[t].Points>best[t].Points)best[t]=values[t];
+            }
+            if(best[turns-1].Points>baseline[turns-1].Points){
+                improved+=live;
+                for(int t=2;t<turns;t++){
+                    gains[t].Add(best[t],(double)live/pool);gains[t].Add(baseline[t],-(double)live/pool);
+                }
+            }
+            known[draw]--;c[draw]--;
+        }
+        // Upper bound on calls competes with drawing an upgrade.
+        double noCall=1-(double)a.Outs/pool,weight=noCall;
+        for(int t=turns-1;t>=2;t--){
+            direct.Add(gains[t],weight);
+            weight*=noCall*Math.Max(0,1-(double)(a.Outs+improved)/pool);
+        }
+        if(improved>0&&!f.Closed)a.Reason="副露已有役，计入换牌后扩大听牌进张的机会";
+        return direct;
+    }
     Return WithStandardRoute(Frame f,int[] c,int[] known,Choice a,int pool,int turns,int red,HashSet<int> discarded,int redMask,Return direct){
+        if(!f.Closed)return WidenNarrow(f,c,known,a,pool,turns,red,discarded,redMask,direct);
         // Five pairs can be closer than the regular hand. On the first draw
         // that advances either route, credit a change of plan only for its
         // incremental value over keeping the pairs.

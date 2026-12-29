@@ -309,6 +309,8 @@ public partial class Vision {
                 if(sideways&&surface.Shade==1&&(tile.Accepted||tile.Error<.28)&&
                    (side?ratio<1.34:ratio>1.55))declarations[seat]=true;
                 var place=new Point((box.Left+box.Width/2-view.Left)*10000/w,(box.Top+box.Height/2-view.Top)*10000/view.Height);
+                if(!tile.Accepted&&tile.Id==11&&tile.Error<.25&&tile.Margin>.08&&
+                   ThreeCircles(p,surface,rot))tile=new HandTile{Id=11,Error=.15,Margin=.08};
                 if(!tile.Accepted){
                     if(unread!=null)unread.Add(new RiverTile{Seat=seat,Id=-1,Position=place});
                     continue;
@@ -322,10 +324,38 @@ public partial class Vision {
                     }
                     glow=Math.Max(glow,line);
                 }
-                result.Add(new RiverTile{Seat=seat,Id=Tiles.Base(tile.Id),Highlighted=glow>=5,Position=place});
+                result.Add(new RiverTile{Seat=seat,Id=Tiles.Base(tile.Id),Highlighted=glow>=5||OutlinedOffer(p,box),Position=place});
             }
         }
         return result;
+    }
+    static bool OutlinedOffer(Pixels p,Rectangle box){
+        int both=0,span=Math.Max(2,box.Width/9);
+        for(int row=1;row<=9;row++){
+            int found=0,y=box.Top+row*box.Height/10;
+            for(int side=0;side<2;side++)for(int d=-span;d<=span;d++){
+                int x=(side==0?box.Left:box.Right)+d,i=y*p.Stride+3*x;
+                int r=p.Data[i+2],g=p.Data[i+1],b=p.Data[i];
+                if(r>=205&&g>=175&&r>=g-15&&g-b>=105){found++;break;}
+            }
+            if(found==2)both++;
+        }
+        return both>=7;
+    }
+    // A projected far-row 3p can be cropped vertically. Require three
+    // separated diagonal clusters and the red centre before accepting it.
+    static bool ThreeCircles(Pixels p,Surface face,RotateFlipType rot){
+        using(var b=FlatFace(p,face,rot)){
+            int[] density=new int[3];int red=0,stray=0;
+            for(int y=0;y<24;y++)for(int x=0;x<24;x++){
+                var c=b.GetPixel(x*b.Width/24,y*b.Height/24);
+                if(c.G>145)continue;
+                if(Math.Abs(x-y*.74-3)>6)stray++;
+                density[y/8]++;
+                if(c.R>c.G+35&&y>=8&&y<=17)red++;
+            }
+            return stray<=8&&red>=8&&density.All(n=>n>=15&&n<=85);
+        }
     }
     static double Overlap(Rectangle a,Rectangle b){
         var common=Rectangle.Intersect(a,b);
@@ -338,6 +368,7 @@ public partial class Vision {
         var seen=new bool[4];
         for(int seat=0;seat<4;seat++){
             bool vertical=(seat%2==1);
+            if(vertical&&DecoratedSideDeposit(view,pixels,seat))seen[seat]=true;
             for(int dx=-1;dx<=1&&!seen[seat];dx++)for(int dy=-1;dy<=1&&!seen[seat];dy++){
                 int body=0,edge=0,start=0,end=0;
                 for(int along=-4;along<=4;along++)for(int across=-1;across<=1;across++){
@@ -351,6 +382,30 @@ public partial class Vision {
             }
         }
         return seen;
+    }
+    // A narrow patterned deposit can miss the white-body probes. Check a
+    // continuous strip outside the turn light, with dark clearance on both sides.
+    static bool DecoratedSideDeposit(Rectangle view,Pixels p,int seat){
+        double center=seat==1?.429:.572;
+        for(int shift=-3;shift<=3;shift++){
+            int pale=0,gold=0,edges=0,bright=0,amber=0;
+            for(int y=0;y<22;y++){
+                int a=0,b=0;
+                for(int x=-3;x<=3;x++){
+                    double offset=Math.Abs(x)==3?Math.Sign(x)*.009:x*.0013;
+                    int px=view.Left+(int)(view.Width*(center+.0015*shift+offset));
+                    int py=view.Top+(int)(view.Height*(.354+.00255*y));
+                    int i=p.Stride*py+px*3,r=p.Data[i+2],g=p.Data[i+1],blue=p.Data[i];
+                    if(Math.Abs(x)==3){if(r<125&&g<125&&blue<145)edges++;continue;}
+                    if(r>150&&Math.Abs(r-g)<25&&Math.Abs(r-blue)<35){a++;if(r>223)bright++;}
+                    if(r>185&&g>95&&g<222&&r-g>22&&g-blue>40){b++;if(r-g>64)amber++;}
+                }
+                if(a>=3)pale++;
+                if(b>=3)gold++;
+            }
+            if(edges>=30&&(pale>=18&&bright>=18||gold>=19&&amber>=20))return true;
+        }
+        return false;
     }
     // This animated deposit has a red cap and base around a white centre.
     // Its position is outside the score display and the active-turn light.
@@ -560,7 +615,7 @@ public partial class Vision {
     static bool CrosswiseInSet(Surface s,List<Surface> tiles,int seat){
         if(seat==2){
             double aspect=(double)s.Box.Width/s.Box.Height;
-            double narrowest=tiles.Min(t=>(double)t.Box.Width/t.Box.Height);
+            double narrowest=tiles.Select(t=>(double)t.Box.Width/t.Box.Height).OrderBy(a=>a).ElementAt(tiles.Count==3?1:0);
             return aspect>1.48&&aspect>narrowest*1.22;
         }
         if(Crosswise(s,seat))return true;
@@ -570,12 +625,26 @@ public partial class Vision {
     }
     TileGroup OtherSet(Pixels p,List<Surface> tiles,int seat){
         var upright=(RotateFlipType)(seat==1?3:seat==2?2:1);
+        if(tiles.Count==3&&tiles.All(t=>!t.Back)){
+            var side=tiles.Single(t=>CrosswiseInSet(t,tiles,seat));
+            var turned=SurfaceTile(p,side,(RotateFlipType)(((int)upright+1)%4),true);
+            if(turned.Accepted&&turned.Id>=27&&turned.Id<=33&&turned.Id!=31&&turned.Margin>.12&&
+               tiles.Where(t=>t!=side).All(t=>new[]{upright,(RotateFlipType)(((int)upright+2)%4)}
+                   .Select(rot=>SurfaceTile(p,t,rot,true)).Any(h=>h.Id==turned.Id&&h.Error<.35&&h.Margin>.015)))
+                return new TileGroup{Seat=seat,Ids=new[]{turned.Id,turned.Id,turned.Id},Called=turned.Id,Left=Along(tiles[0],seat==2)};
+        }
         int called=-1,sides=0,backs=0,strong=0;var ids=new List<int>();
         foreach(var s in tiles){
             if(s.Back){ids.Add(-1);backs++;continue;}
             bool cross=CrosswiseInSet(s,tiles,seat);
             var angle=cross?(RotateFlipType)(((int)upright+1)%4):upright;
             var value=SurfaceTile(p,s,angle,true);
+            if(!cross&&!value.Accepted&&tiles.Count==3&&tiles.All(t=>!t.Back)){
+                var rest=tiles.Where(t=>t!=s).Select(t=>SurfaceTile(p,t,
+                    CrosswiseInSet(t,tiles,seat)?(RotateFlipType)(((int)upright+1)%4):upright,true)).ToArray();
+                int id=UniqueChiTile(value,rest[0],rest[1]);
+                if(id>=0){ids.Add(id);continue;}
+            }
             if(cross&&!value.Accepted&&tiles.Count==3&&tiles.All(t=>!t.Back)){
                 var otherTiles=tiles.Where(t=>t!=s).Select(t=>SurfaceTile(p,t,upright,true)).ToArray();
                 int inferred=UniqueChiTile(value,otherTiles[0],otherTiles[1]);
@@ -703,6 +772,19 @@ public partial class Vision {
         // The navigator covers the right edge. Infer a hidden face only
         // when the two visible faces give a unique legal chi or pon.
         var right=row[0];var middle=row[1];var left=row[2];
+        // Honors cannot form a chi. Require the normal three-face geometry
+        // and a high-confidence left face outside the replay controls.
+        if(row.All(t=>!t.Back)&&left.Box.Left>view.Left+.80*view.Width&&
+           left.Box.Width<=1.24*left.Box.Height&&row.Count(t=>t.Box.Width>1.40*t.Box.Height)==1&&
+           row.Max(t=>t.Box.Bottom)-row.Min(t=>t.Box.Bottom)<w*.10&&
+           Math.Abs(middle.Box.Left-left.Box.Right)<w*.20&&Math.Abs(right.Box.Left-middle.Box.Right)<w*.20&&
+           !faces.Except(row).Any(t=>row.Any(u=>Stacked(t,u,true)))){
+            var first=SurfaceTile(p,left,RotateFlipType.RotateNoneFlipNone,true);
+            if(first.Id>=27&&first.Id<=33&&first.Id!=31&&first.Error<.09&&first.Margin>.13&&
+               row.Take(2).Select(t=>SurfaceTile(p,t,t.Box.Width>1.40*t.Box.Height?
+                   RotateFlipType.Rotate90FlipNone:RotateFlipType.RotateNoneFlipNone,true)).All(h=>!h.Accepted||h.Id==first.Id))
+                return new TileGroup{Ids=new[]{first.Id,first.Id,first.Id},Called=first.Id,Left=left.Box.Left};
+        }
         if(row.Any(s=>s.Back)||right.Box.Left<view.Left+.88*view.Width||
            middle.Box.Width>1.24*middle.Box.Height||
            row.Max(s=>s.Box.Bottom)-row.Min(s=>s.Box.Bottom)>w*.12||

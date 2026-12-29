@@ -27,10 +27,13 @@ public class Choice {
     public double NextOuts,DealInChance,ExpectedLoss,DeclarationCost;
     public double UpgradeOuts;
     public bool KeepsSafeTile;
+    public double FollowUpLoss;
+    public double ExchangeGain;
+    public string Reason;
     internal bool HasCallableRoute,PairForecast;
     public bool PreferDama;
     public int MinimumDamaRon,DrawTenpaiCredit;
-    public double Adjusted {get{return (1-DealInChance)*(Expected+FirstWinCredit+DrawTenpaiCredit-DeclarationCost)-ExpectedLoss;}}
+    public double Adjusted {get{return (1-DealInChance)*(Expected+FirstWinCredit+DrawTenpaiCredit-DeclarationCost-FollowUpLoss)-ExpectedLoss;}}
     public List<int> Draws=new List<int>();
     public List<int> RonDraws=new List<int>(),TsumoDraws=new List<int>();
     public int WinningOuts;
@@ -283,6 +286,13 @@ public partial class Strategy {
                 if(first.Distance==1)foreach(var c in tied){
                     int id=Tiles.Base(c.Tile);hand[id]--;
                     c.UpgradeOuts=UpgradeAfterMiss(f,hand,known,c,pool,ConcealedReds(f,c.Tile));
+                    if(f.EstimatedWall>=32&&c.Outs<=12&&hand.Count(n=>n>=2)<5){
+                        var own=new HashSet<int>(f.Rivers.Concat(f.EarlierDiscards).Where(t=>t.Seat==0).Select(t=>Tiles.Base(t.Id)));
+                        own.Add(id);
+                        int red=f.Ids.Concat(f.Meld).Count(t=>t>=34)-(c.Tile>=34?1:0);
+                        c.ExchangeGain=WidenNarrow(f,hand,known,c,pool,forecast??ForecastTurns(f,1),
+                            red,own,ConcealedReds(f,c.Tile),new Return()).Points;
+                    }
                     hand[id]++;
                 }
                 // For a slow hand, prefer to release a spare tile before
@@ -296,9 +306,16 @@ public partial class Strategy {
                     if(!river.Any(v=>v))continue;
                     foreach(int id in candidates)risk[id]+=RonRisk(id,known,river)/3;
                 }
-                var best=tied.OrderByDescending(c=>first.Distance==1?c.UpgradeOuts+3*risk[Tiles.Base(c.Tile)]:
+                var best=tied.OrderBy(c=>first.Distance==1&&f.EstimatedWall>=32?f.Bonus(c.Tile):0)
+                    .ThenByDescending(c=>Math.Round(c.ExchangeGain))
+                    .ThenByDescending(c=>first.Distance==1?c.UpgradeOuts+3*risk[Tiles.Base(c.Tile)]:
                     -SpareTilePotential(f,Tiles.Base(c.Tile),hand,known)+risk[Tiles.Base(c.Tile)])
                     .ThenBy(c=>SpareTilePotential(f,Tiles.Base(c.Tile),hand,known)).First();
+                if(first.Distance==1&&tied.Any(x=>f.Bonus(x.Tile)>f.Bonus(best.Tile)))
+                    best.Reason="直接听牌收益相同，保留宝牌等改良";
+                else if(best.ExchangeGain>0)best.Reason="直接进张同分，比较换牌后的听牌形、振听与打点";
+                if(first.Distance==1&&best.ExchangeGain>0&&f.EstimatedWall>=44)
+                    best=ReserveAgainstSingleCall(f,tied,best,hand,known);
                 ranked.Remove(best);ranked.Insert(0,best);
             }
         }
@@ -326,7 +343,81 @@ public partial class Strategy {
             if(wider!=null){ranked.Remove(wider);ranked.Insert(0,wider);}
         }
         if(unthreatened&&f.Closed)CompareBackupShapes(f,ranked);
+        if(unthreatened)CompareSurplus(f,ranked);
         return ranked;
+    }
+    static Choice ReserveAgainstSingleCall(Frame f,List<Choice> tied,Choice best,int[] hand,int[] known){
+        // Only price reserve safety before the open-threat window. Once
+        // any seat poses a priced threat this tie-break is never called.
+        if(f.OpponentGroups.Count!=1)return best;
+        var group=f.OpponentGroups[0];int id=Tiles.Base(group.Ids[0]);
+        int wind=f.SeatWind>=27?27+(f.SeatWind-27+4-group.Seat)%4:-1;
+        if(group.Called<0||!Triplet(group)||id<27||id<31&&id!=f.RoundWind&&id!=wind||
+           group.Ids.Any(t=>f.Bonus(t)>0))return best;
+        var river=new bool[34];
+        foreach(var t in f.Rivers.Concat(f.EarlierDiscards).Where(t=>t.Seat==group.Seat))
+            river[Tiles.Base(t.Id)]=true;
+        // Exchange estimates within 1% of the common direct utility are
+        // indistinguishable at this horizon. Preserve flexible exits against
+        // this particular seat if a genbutsu is among the spare tiles.
+        var near=tied.Where(x=>hand[Tiles.Base(x.Tile)]==1&&f.Bonus(x.Tile)==f.Bonus(best.Tile)
+            &&x.ExchangeGain>0&&Math.Abs(best.ExchangeGain-x.ExchangeGain)<=best.Adjusted*.01).ToList();
+        if(!near.Contains(best)||!near.Any(x=>river[Tiles.Base(x.Tile)]))return best;
+        var release=near.OrderByDescending(x=>RonRisk(Tiles.Base(x.Tile),known,river))
+                        .ThenByDescending(x=>x.ExchangeGain).First();
+        if(RonRisk(Tiles.Base(release.Tile),known,river)<=RonRisk(Tiles.Base(best.Tile),known,river))return best;
+        release.Reason="改良收益接近，对手已碰役牌，保留现物和较易防守的牌";
+        return release;
+    }
+    static bool Lone(int t,int[] c){
+        if(c[t]!=1)return false;
+        if(t>=27)return true;
+        for(int d=-2;d<=2;d++)if(d!=0&&t%9+d>=0&&t%9+d<9&&c[t+d]>0)return false;
+        return true;
+    }
+    static void Promote(List<Choice> cuts,Choice best,string reason){
+        if(best==null||best==cuts[0])return;
+        best.Reason=reason;cuts.Remove(best);cuts.Insert(0,best);
+    }
+    static void CompareSurplus(Frame f,List<Choice> cuts){
+        var lead=cuts[0];if(lead.Adjusted<=0||f.EstimatedWall<32)return;
+        var c=Tiles.Counts(f.Ids);var known=f.Known;int first=Tiles.Base(lead.Tile);
+        if(f.Closed&&lead.Distance>=4&&f.EstimatedWall>=52&&first>=27&&f.HonorHan(first)>0&&known[first]<=2&&Lone(first,c)){
+            // At four shanten the later draws use generic rates. Improving
+            // to a weak edge block is not equivalent to pairing a live yaku.
+            var close=cuts.Where(x=>x.Distance==lead.Distance&&x.Adjusted>=.82*lead.Adjusted&&
+                x.Outs>=.78*lead.Outs&&f.Bonus(x.Tile)==0&&Lone(Tiles.Base(x.Tile),c)).ToList();
+            if(close.Count<2)return;
+            var suits=Enumerable.Range(0,3).Select(s=>c.Skip(9*s).Take(9).Sum()).ToArray();
+            int honors=c.Skip(27).Sum();
+            var best=close.OrderBy(x=>{
+                int t=Tiles.Base(x.Tile),live=Math.Max(0,4-known[t]);
+                // A singleton yaku needs TWO remaining copies to form a triplet.
+                if(t>=27)return live+.5*live*(live-1)*f.HonorHan(t)+
+                    (live>=2&&honors+suits.Max()>=9?1:0);
+                double width=0;
+                for(int d=-2;d<=2;d++){
+                    int r=t%9+d;if(d==0||r<0||r>8)continue;
+                    int lo=Math.Min(r,t%9);
+                    double quality=Math.Abs(d)==1&&lo>0&&lo<7?1:.38;
+                    // A draw already connecting to another tile is less scarce.
+                    int overlap=t+Math.Sign(d)*3;
+                    bool covered=overlap>=0&&overlap/9==t/9&&c[overlap]>0;
+                    width+=quality*Math.Max(0,4-known[t+d])*(covered?.65:1);
+                }
+                return width+.22*live+(suits[t/9]+honors>=8&&suits[t/9]>=5?2:0);
+            }).ThenByDescending(x=>x.Adjusted).ThenBy(x=>x.Index).First();
+            Promote(cuts,best,"起手较慢，比较孤张的有效连接和役牌成对机会");
+        }
+        if(!f.Closed&&lead.Distance>=1&&lead.Distance<=2&&HasHonorSet(f,c)){
+            bool spareHonor=first>=27&&c[first]==1&&known[first]>=2;
+            bool livePair=c[first]==2&&known[first]<4;
+            if(!spareHonor&&!livePair)return;
+            var spare=cuts.Where(x=>x.Tile<27&&Outside(x.Tile)&&Lone(x.Tile,c)&&f.Bonus(x.Tile)==0&&
+                x.Distance==lead.Distance&&x.Adjusted>=lead.Adjusted*(spareHonor?.95:.99)&&
+                (spareHonor||x.Outs>=lead.Outs)).OrderByDescending(x=>x.Adjusted).FirstOrDefault();
+            Promote(cuts,spare,spareHonor?"保留已见字牌作防守，先打孤张幺九":"进张相近，保留可碰的对子");
+        }
     }
     void CompareBackupShapes(Frame f,List<Choice> ranked){
         var lead=ranked[0];
@@ -363,6 +454,19 @@ public partial class Strategy {
     static void RankDefensiveAlternatives(Frame f,List<Choice> ranked){
         if(f.EstimatedWall<4)return;
         var copies=f.Ids.ToLookup(id=>id);var known=f.Known;
+        // In a full fold with no safe tile, passing the first copy against
+        // locked riichi hands creates safe exits for the remaining copies.
+        if(f.EstimatedWall>=12&&ranked.All(a=>a.Distance>=2&&a.Adjusted<0)&&
+            f.OpponentGroups.Count==0){
+            var count=Tiles.Counts(f.Ids);
+            foreach(var cut in ranked){
+                int t=Tiles.Base(cut.Tile);
+                double next=ranked.Where(x=>Tiles.Base(x.Tile)!=t).Select(x=>x.ExpectedLoss).DefaultIfEmpty(0).Min();
+                // Discount each turn for new genbutsu or the round ending.
+                cut.FollowUpLoss=next*(count[t]==1?.65:count[t]==2?.20:0);
+                cut.Reason="没有现物，按同牌通过后可连续防守的巡数比较";
+            }
+        }
         var scores=ranked.ToDictionary(c=>c,c=>c.Adjusted);
         var discards=f.Rivers.Concat(f.EarlierDiscards).ToLookup(t=>t.Seat);
         for(int seat=1;seat<=3;seat++){
@@ -506,7 +610,7 @@ public partial class Strategy {
         int suit=suits[0];
         var suited=river.Where(id=>id<27).ToArray();
         int inside=suited.Count(id=>id/9==suit);
-        return suited.Length-inside>=6&&inside<=2&&suited.Count(id=>id/9==suit&&!Outside(id))<=1?suit:-1;
+        return (suited.Length-inside>=6||inside==0&&suited.Length>=5)&&inside<=2&&suited.Count(id=>id/9==suit&&!Outside(id))<=1?suit:-1;
     }
     static void AssessDiscards(Frame f,List<Choice> choices){
         int[] known=f.Known;
@@ -518,7 +622,7 @@ public partial class Strategy {
             int shownBonus=groups.SelectMany(g=>g.Ids).Sum(id=>f.Bonus(id));
             int flush=OpenFlushSuit(groups,discards[seat]);
             double ready=f.Riichi[seat]?1:groups.Length==4?1:groups.Length==3?.55:
-                flush>=0?.45:groups.Length==2&&shownBonus>=2?.3:0;
+                flush>=0?(discards[seat].Count(t=>t<27&&t/9!=flush)<6?.32:.45):groups.Length==2&&shownBonus>=2?.3:0;
             if(ready==0&&groups.Length>0&&f.EstimatedWall>=0&&f.EstimatedWall<44&&discards[seat].Count()>=7){
                 // An unconfirmed open hand can also be tenpai in mid/late play.
                 // Retain the distinction between a possible threat and a declaration.
