@@ -156,12 +156,27 @@ public partial class Strategy {
         }
         return false;
     }
-    // A narrow, already scoring wait can take ron now and still declare
-    // after a draw that at least doubles its live winning tiles.
+    // Unseen neighbours estimate how often an opponent can use the tile.
+    // A pair wait close to an exhausted neighbour competes with fewer runs.
+    static double PairOffer(int tile,int[] known){
+        if(tile>=27)return 1.65;
+        double runs=0;
+        for(int start=Math.Max(tile/9*9,tile-2);start<=Math.Min(tile,tile/9*9+6);start++){
+            double live=1;
+            for(int t=start;t<=start+2;t++)if(t!=tile)live*=Math.Max(0,4-known[t])*.25;
+            runs+=.5+.5*live;
+        }
+        return 1.65-.28*runs;
+    }
+    // A scoring hand can take ron now and declare later on a wider wait,
+    // or replace a poorly offered seven-pairs single with a live outside tile.
     Return[][] DamaImprovements(Frame f,int[] c,int[] known,Choice waits,HashSet<int> discarded,int red,int pool,int turns){
         int mangan=f.SeatWind==27?12000:8000;
         if(waits.Draws.Count!=1||waits.Outs>4||waits.MinimumDamaRon*4<mangan||
            waits.MinimumDamaRon>=mangan||f.EstimatedWall<32||turns<2||f.Riichi.Skip(1).Any(r=>r))return null;
+        int single=waits.Draws.First();
+        bool swapPair=f.Open==0&&c.Count(n=>n==2)==6&&c[single]==1&&
+            !Outside(single)&&f.Bonus(single)==0&&2*waits.MinimumDamaRon>=mangan;
         var options=new Return[34][];
         int redMask=ConcealedReds(f,waits.Tile);
         int improvements=0;
@@ -173,7 +188,10 @@ public partial class Strategy {
                 if(c[cut]==0||cut==draw)continue;
                 c[cut]--;
                 var next=Shanten(c,f.Open)==0?Evaluate13(c,known,f.Open):null;
-                if(next!=null&&next.Draws.Count>=2&&next.Outs>=Math.Max(6,2*waits.Outs)){
+                bool betterSingle=swapPair&&cut==single&&c[draw]==1&&Outside(draw)&&
+                    next!=null&&next.Draws.Count==1&&next.Outs>=waits.Outs&&next.Outs>=2&&
+                    PairOffer(draw,known)>=1.15*PairOffer(single,known);
+                if(next!=null&&(betterSingle||next.Draws.Count>=2&&next.Outs>=Math.Max(6,2*waits.Outs))){
                     bool added=discarded.Add(cut);
                     var one=Furiten(c,known,f.Open,next,discarded)?new Return():
                         ReadyValue(f,c,known,next,pool-1,1,red-(DropsRed(cut,c,redMask)?1:0),discarded);
@@ -192,7 +210,9 @@ public partial class Strategy {
             c[draw]--;known[draw]--;
             if(options[draw]!=null&&options[draw][turns-1].Points>0)improvements+=live;
         }
-        return improvements>=2*waits.Outs?options:null;
+        if(improvements<2*waits.Outs)return null;
+        if(swapPair)waits.Reason="七对已有打点，先默听，保留换更容易荣和的单骑机会";
+        return options;
     }
     Return ReadyValue(Frame f,int[] c,int[] known,Choice waits,int pool,int turns,int red,HashSet<int> discarded,bool compareDeclaration=false){
         waits.PreferDama=f.Closed&&!f.Riichi[0]&&f.LateDama;
@@ -278,8 +298,7 @@ public partial class Strategy {
                 if(f.Closed&&waits.Draws.Count==1&&c.Count(n=>n==2)==6){
                     // A seven-pairs tanki competes for other players' spare tiles.
                     // Middle tiles can fit three runs, an end tile one, honors none.
-                    int sequences=w>=27?0:Math.Min(3,1+Math.Min(w%9,8-w%9));
-                    offered*=1.65-.28*sequences;
+                    offered*=PairOffer(w,known);
                 }
                 ron+=offered;ronPoints+=offered*r;
             }

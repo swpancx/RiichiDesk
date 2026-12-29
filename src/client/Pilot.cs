@@ -279,6 +279,10 @@ public class TablePilot {
             reason="建议跳过杠，保留更接近听牌的牌形。";return false;
         }
         bool threat=f.Riichi.Skip(1).Any(r=>r);
+        if(pon==null&&f.Open==0&&!f.Riichi[0]&&discard.Distance>=2&&advance.Distance==discard.Distance&&
+           Tiles.Base(discard.Tile)!=id&&Strategy.FlexibleQuad(id,Tiles.Counts(f.Ids),f.Known)){
+            reason="建议暂缓暗杠，四枚同牌仍可拆成雀头和搭子。";return false;
+        }
         if(threat&&(advance.Distance>0||pon!=null)){
             reason="建议跳过杠。已有对手立直，"+(pon!=null?"加杠还有被抢杠的风险。":"这手杠后仍未听牌。");return false;
         }

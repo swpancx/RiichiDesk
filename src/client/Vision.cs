@@ -517,7 +517,7 @@ public partial class Vision {
         // and independently agrees with every visible meld.
         if(row.Count>=2&&!f.Row[0].Accepted&&row[0].X<b.Width*.091&&row[1].X>=b.Width*.095&&row[1].X<=b.Width*.136){
             var shorter=new Frame();shorter.Row.AddRange(f.Row.Skip(1));ReadGroups(b,pixels,shorter,row.Skip(1).ToList());
-            if(shorter.Valid&&shorter.Waiting){f.Row=shorter.Row;row.RemoveAt(0);}
+            if(shorter.Valid&&(shorter.Waiting||shorter.Groups.Count>0)){f.Row=shorter.Row;row.RemoveAt(0);}
         }
         ReadGroups(b,pixels,f,row);
         if(row.Count>0){

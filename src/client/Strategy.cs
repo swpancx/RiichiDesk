@@ -349,7 +349,97 @@ public partial class Strategy {
             if(!f.Closed)ProtectScoringPair(f,ranked);
             else KeepConnectedPairs(f,ranked);
         }
+        if(f.Open==0&&unthreatened&&f.EstimatedWall>=36)KeepFlexibleRoutes(f,ranked);
+        if(!unthreatened&&!threat&&f.Open==0&&f.EstimatedWall>16&&f.EstimatedWall<=40&&
+           f.OpponentGroups.Where(g=>g.Called>=0).Select(g=>g.Seat).Distinct().Count()>=2)
+            CompareOpenRisks(f,ranked);
         return ranked;
+    }
+    // Two open hands may both advance before the next turn. For a cheap
+    // hand, account for the second tile we may need to discard as well.
+    static void CompareOpenRisks(Frame f,List<Choice> cuts){
+        var lead=cuts[0];int id=Tiles.Base(lead.Tile);
+        if(lead.Distance<1||lead.Adjusted<=0||lead.WinPoints>=4000)return;
+        var c=Tiles.Counts(f.Ids);var known=f.Known;
+        if(c[id]!=1)return;
+        var options=cuts.Where(a=>a.Distance==lead.Distance&&a.Tile<27&&c[a.Tile]==1&&
+            Outside(a.Tile)&&f.Bonus(a.Tile)==0&&a.WinPoints>=lead.WinPoints*.95);
+        if(lead.Distance>=2&&id>=27&&known[id]>=3){
+            // An exhausted terminal already in our river can only connect
+            // through a run. Keep the low-risk honor as an exit if cheap.
+            var spare=options.FirstOrDefault(a=>known[a.Tile]==4&&a.Outs>=lead.Outs&&
+                a.Adjusted>0&&lead.Adjusted-a.Adjusted<=25&&
+                f.Rivers.Concat(f.EarlierDiscards).Any(t=>t.Seat==0&&Tiles.Base(t.Id)==a.Tile));
+            Promote(cuts,spare,"两家已副露，先处理自家切过的绝张幺九，留熟字牌防守");
+        }
+        if(lead.Distance!=1||id>=27||lead.ExpectedLoss<=0)return;
+        var neighbors=cuts.Where(a=>a.Tile<27&&a.Tile/9==id/9&&a.Tile!=id&&Math.Abs(a.Tile-id)<=2).ToArray();
+        if(neighbors.Length!=1)return;
+        var mate=neighbors[0];
+        if(Math.Abs(mate.Tile-id)!=2||c[mate.Tile]!=1||known[(mate.Tile+id)/2]>=3)return;
+        c[id]--;bool isolated=Lone(mate.Tile,c);c[id]++;
+        if(!isolated)return;
+        var edge=options.FirstOrDefault(a=>a.Tile/9!=id/9&&a.Outs+1>=lead.Outs&&a.Adjusted>0&&
+            a.ExpectedLoss<=.55*Math.Min(lead.ExpectedLoss,mate.ExpectedLoss)&&
+            a.Adjusted+mate.ExpectedLoss>=lead.Adjusted);
+        Promote(cuts,edge,"两家已副露，保留有进张的嵌张，避免连续切出两枚危险数牌");
+    }
+    // Estimate opportunities to form a new two-sided wait. Ignore waits
+    // already in our own river and count remaining copies at both ends.
+    static double NewSides(int tile,int[] known,HashSet<int> river){
+        if(tile>=27)return 0;
+        double value=0;
+        for(int lo=tile-1;lo<=tile;lo++){
+            if(lo%9<1||lo%9>6||river.Contains(lo-1)||river.Contains(lo+2))continue;
+            int neighbor=lo==tile?lo+1:lo;
+            value+=Math.Max(0,4-known[neighbor])*(Math.Max(0,4-known[lo-1])+Math.Max(0,4-known[lo+2]));
+        }
+        return value;
+    }
+    internal static bool FlexibleQuad(int id,int[] hand,int[] known){
+        return id<27&&hand[id]==4&&hand.Count(n=>n>=2)==1&&ShapeLost(id,hand,known)>0;
+    }
+    void KeepFlexibleRoutes(Frame f,List<Choice> cuts){
+        var first=cuts[0];int distance=first.Distance;
+        if(distance<1||distance>3||first.Adjusted<=0)return;
+        var c=Tiles.Counts(f.Ids);var known=f.Known;
+        var river=new HashSet<int>(f.Rivers.Concat(f.EarlierDiscards).Where(t=>t.Seat==0).Select(t=>Tiles.Base(t.Id)));
+        int pairs=c.Count(n=>n>=2),id=Tiles.Base(first.Tile);
+        var spares=cuts.Where(a=>a.Distance==distance&&a.Tile<34&&c[a.Tile]==1&&f.Bonus(a.Tile)==0).ToList();
+        if(pairs==4&&distance==2&&first.PairForecast&&id<27&&
+            Enumerable.Range(27,7).Any(t=>c[t]>=2&&f.HonorHan(t)>0&&known[t]<4)){
+            var guest=spares.FirstOrDefault(a=>a.Tile>=27&&f.HonorHan(a.Tile)==0&&
+                a.Outs>=first.Outs&&a.Adjusted>=.95*first.Adjusted);
+            Promote(cuts,guest,"四对有役牌可碰，先切客风，保留数牌发展普通手");
+        }
+        if(pairs==5&&distance==1){
+            // A third copy buys a completed set, and a red five adds a han
+            // even on a non-pairs route. Only trade a few outs if a regular
+            // route remains at least as close after releasing a spare.
+            c[id]--;int backup=StandardShanten(c,0);c[id]++;
+            bool valuable=c[id]==3||f.Bonus(first.Tile)>0;
+            var spare=spares.Where(a=>a.Tile<27&&a.Adjusted>=first.Adjusted*(valuable?.89:.985)&&
+                a.Outs+(valuable?3:0)>=first.Outs&&ShapeLost(a.Tile,c,known)==0).Where(a=>{
+                    c[a.Tile]--;int d=StandardShanten(c,0);c[a.Tile]++;
+                    return d<=backup;
+                }).OrderBy(a=>NewSides(a.Tile,known,river)).ThenByDescending(a=>a.Adjusted).FirstOrDefault();
+            if(valuable||id<27&&ShapeLost(id,c,known)>0)
+                Promote(cuts,spare,"七对一向听，保留宝牌、刻子和搭子，兼顾普通手");
+        }
+        if(pairs==1&&distance>=2){
+            int quad=Array.FindIndex(c,n=>n==4);
+            if(quad<0||!FlexibleQuad(quad,c,known))return;
+            var edge=spares.FirstOrDefault(a=>a.Tile<27&&Outside(a.Tile)&&
+                (a.Tile/9!=quad/9||Math.Abs(a.Tile-quad)>2)&&a.Adjusted>=.92*first.Adjusted&&a.Outs+4>=first.Outs);
+            Promote(cuts,edge,"四枚同牌可拆出雀头，先处理边张，保留相邻数牌");
+        }
+        if(distance==2&&pairs==3&&id<27&&c[id]==1&&f.Bonus(first.Tile)==0){
+            var spare=spares.Where(a=>a.Tile<27&&ShapeLost(a.Tile,c,known)==0&&
+                a.Outs>=first.Outs&&a.Adjusted>=.91*first.Adjusted)
+                .OrderBy(a=>NewSides(a.Tile,known,river)).FirstOrDefault();
+            if(spare!=null&&(ShapeLost(id,c,known)>0||NewSides(spare.Tile,known,river)<NewSides(id,known,river)))
+                Promote(cuts,spare,"进张相近，按已见牌和自家牌河保留两面变化");
+        }
     }
     // The ordinary shanten can stay unchanged after throwing a dragon.
     // Measure the cost of completing *this* scoring triplet and the other
@@ -715,6 +805,7 @@ public partial class Strategy {
                 ready=(groups.Length==1?.15:.25)*Math.Min(1,(44-f.EstimatedWall)/24.0);
             }
             if(ready==0)continue;
+            bool triplets=groups.Length==3&&groups.All(g=>g.Ids.Select(Tiles.Base).Distinct().Count()==1);
             var river=new bool[34];
             for(int tile=0;tile<34;tile++)river[tile]=(f.PassedAfterRiichi[seat]&(1UL<<tile))!=0;
             foreach(int tile in discards[seat])river[tile]=true;
@@ -727,6 +818,10 @@ public partial class Strategy {
                 double risk=groups.Length==4?(river[id]?0:(double)Math.Max(0,4-known[id])/unseen):
                     ready*RonRisk(id,known,river);
                 double cost=payment;
+                // Three exposed triplets make another triplet worth two
+                // extra han. A fresh honor is particularly risky, whereas
+                // genbutsu and exhausted pair waits stay protected.
+                if(triplets&&id>=27&&known[id]<=2)cost*=known[id]==1?1.75:1.35;
                 if(flush>=0&&groups.Length<4){
                     bool relevant=id>=27||id/9==flush;
                     risk*=relevant?(id>=27?1.3:1.9):.4;

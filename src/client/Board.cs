@@ -709,6 +709,12 @@ public partial class Vision {
                 var otherTiles=tiles.Where(t=>t!=s).Select(t=>SurfaceTile(p,t,upright,true)).ToArray();
                 int inferred=UniqueChiTile(value,otherTiles[0],otherTiles[1]);
                 if(inferred>=0){ids.Add(inferred);sides++;called=inferred;continue;}
+                int same=otherTiles[0].Id;
+                if(seat==2&&same<9&&same!=4&&value.Id<9&&
+                   otherTiles.All(h=>h.Accepted&&h.Id==same&&h.Margin>.07)&&
+                   value.Scores[same]<.18&&value.Scores[same]-value.Error<.032){
+                    ids.Add(same);sides++;called=same;continue;
+                }
                 // Two identical upright faces only admit a pon. Require the
                 // crosswise face to prefer that same rank by a clear margin.
                 // Fives need independent confirmation of their red markings.
@@ -902,6 +908,34 @@ public partial class Vision {
             side.Scores[i]-side.Error<.032&&LegalGroup(new[]{i,a.Id,b.Id})).ToArray();
         return candidates.Length==1?candidates[0]:-1;
     }
+    // Wan glyphs share most strokes. Require the three independent best
+    // matches to agree on a legal set and reject every close legal rival.
+    static bool JointWan(HandTile[] read){
+        if(read.Any(v=>v.Id>=9||v.Error>.12)||!read.Any(v=>v.Accepted))return false;
+        int[] best=read.Select(v=>v.Id).ToArray();
+        if(!LegalGroup(best))return false;
+        var near=read.Select(v=>Enumerable.Range(0,37).Where(i=>v.Scores[i]-v.Error<.025).ToArray()).ToArray();
+        foreach(int a in near[0])foreach(int b in near[1])foreach(int c in near[2]){
+            if(a==best[0]&&b==best[1]&&c==best[2])continue;
+            if(LegalGroup(new[]{a,b,c})&&read[0].Scores[a]+read[1].Scores[b]+read[2].Scores[c]-read.Sum(v=>v.Error)<.025)return false;
+        }
+        return true;
+    }
+    TileGroup CorroboratedSet(Pixels p,List<Surface> tiles){
+        if(tiles.Count==4&&tiles[0].Back&&tiles[3].Back&&tiles.All(t=>t.Box.Width<=1.36*t.Box.Height)&&
+            !tiles[1].Back&&!tiles[2].Back){
+            var pair=tiles.Skip(1).Take(2).Select(t=>SurfaceTile(p,t,RotateFlipType.RotateNoneFlipNone,true)).ToArray();
+            int id=pair[0].Id;
+            if(id<27&&id%9!=4&&pair[1].Id==id&&pair.All(v=>v.Error<=.24&&v.Margin>=.035)&&pair.Sum(v=>v.Margin)>=.115)
+                return new TileGroup{Ids=new[]{id,id,id,id},Called=-1,Left=tiles[0].Box.Left};
+        }
+        if(tiles.Count==3&&tiles.All(t=>!t.Back&&(t.Box.Width>1.36*t.Box.Height)==(t==tiles[0]))){
+            var read=tiles.Select((t,i)=>SurfaceTile(p,t,(RotateFlipType)(i==0?1:0),true)).ToArray();
+            if(read[0].Id!=read[1].Id&&JointWan(read))
+                return new TileGroup{Ids=read.Select(v=>v.Id).ToArray(),Called=read[0].Id,Left=tiles[0].Box.Left};
+        }
+        return null;
+    }
     bool ParseGroups(Pixels p,List<Surface> baseline,List<Surface> all,int at,int remaining,int w,List<TileGroup> groups){
         if(remaining==0)return at==baseline.Count;
         foreach(int count in new[]{4,3}){
@@ -940,10 +974,17 @@ public partial class Vision {
                 ids.Add(value.Id);
                 if(horizontal){sideCount++;side=tile;called=value.Id;}
             }
-            if(ids.Count!=count||strong==0||(weakSide&&supported<count-1))continue;
+            if(ids.Count!=count||strong==0||(weakSide&&supported<count-1)){
+                var checkedSet=CorroboratedSet(p,tiles);
+                if(checkedSet==null)continue;
+                groups.Add(checkedSet);
+                if(ParseGroups(p,baseline,all,at+count,remaining-1,w,groups))return true;
+                groups.RemoveAt(groups.Count-1);
+                continue;
+            }
             if(ids.Contains(-1)){
                 var shown=ids.Where(t=>t>=0).Select(Tiles.Base).ToArray();
-                if(count!=4||sideCount!=0||shown.Length!=2||shown[0]!=shown[1])continue;
+                if(count!=4||sideCount!=0||!tiles[0].Back||!tiles[3].Back||shown.Length!=2||shown[0]!=shown[1])continue;
                 ids=ids.Select(t=>t<0?shown[0]:t).ToList();
             }else if(sideCount!=1)continue;
             if(!LegalGroup(ids))continue;
