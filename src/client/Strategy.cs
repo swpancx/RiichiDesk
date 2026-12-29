@@ -24,12 +24,12 @@ public class Choice {
     public int Index, Tile, Distance, Outs, TwoDraw;
     public int YakuDistance=-1;
     public double WinChance,WinPoints,Expected;
-    public double NextOuts,DealInChance,ExpectedLoss;
+    public double NextOuts,DealInChance,ExpectedLoss,DeclarationCost;
     public double UpgradeOuts;
     public bool KeepsSafeTile;
     public bool PreferDama;
     public int MinimumDamaRon,DrawTenpaiCredit;
-    public double Adjusted {get{return (1-DealInChance)*(Expected+DrawTenpaiCredit)-ExpectedLoss;}}
+    public double Adjusted {get{return (1-DealInChance)*(Expected+DrawTenpaiCredit-DeclarationCost)-ExpectedLoss;}}
     public List<int> Draws=new List<int>();
 }
 public partial class Strategy {
@@ -169,11 +169,11 @@ public partial class Strategy {
         var ordered=RankKnown(f.Ids,f.Known,false);
         Estimate(f,ordered,forecast);
         bool threat=f.Riichi.Skip(1).Any(r=>r);
-        if(threat)AssessDiscards(f,ordered);
+        AssessDiscards(f,ordered);
         var ranked=ordered.OrderByDescending(c=>c.Adjusted).ThenBy(c=>c.ExpectedLoss)
             .ThenBy(c=>f.Closed?f.Bonus(c.Tile):0).ToList();
         var lead=ranked[0];
-        if(lead.Expected>0&&DeepForecast(f,lead.Distance,forecast??ForecastTurns(f,lead.Distance))){
+        if(lead.Expected>0&&lead.Adjusted>0&&DeepForecast(f,lead.Distance,forecast??ForecastTurns(f,lead.Distance))){
             // A small difference in the projected third or fourth draw is
             // less reliable than the visible count of immediate improvements.
             var close=ranked.TakeWhile(c=>c.Adjusted>=lead.Adjusted*.99)
@@ -184,10 +184,50 @@ public partial class Strategy {
         if(threat&&ranked[0].DrawTenpaiCredit==0&&(ranked[0].Adjusted<0||
                 ranked[0].Distance>=2&&ranked[0].Expected<100))
             RankDefensiveAlternatives(f,ranked);
-        if(!threat&&!f.Closed&&ranked.All(c=>c.YakuDistance>=0)&&ranked[0].DrawTenpaiCredit==0&&
+        bool unthreatened=!threat&&ranked.All(c=>c.DealInChance==0);
+        if(!unthreatened&&ranked[0].Adjusted>0){
+            var first=ranked[0];
+            var close=ranked.Where(c=>c.Adjusted>=first.Adjusted*.99&&f.Bonus(c.Tile)<=f.Bonus(first.Tile));
+            var safer=close.OrderBy(c=>c.ExpectedLoss).ThenBy(c=>f.Bonus(c.Tile)).First();
+            ranked.Remove(safer);ranked.Insert(0,safer);
+        }
+        if(unthreatened&&!f.Closed&&ranked.All(c=>c.YakuDistance>=0)&&ranked[0].DrawTenpaiCredit==0&&
             (ranked[0].Expected<1||ranked[0].YakuDistance>ranked.Min(c=>c.Distance)))
             RankOpenAlternatives(f,ranked);
-        if(ranked[0].Distance>=2&&!threat&&f.OpponentGroups.Any(g=>g.Called>=0))
+        if(unthreatened&&f.Closed&&ranked[0].Expected>0){
+            // Direct tenpai paths often tie. On an unproductive draw the
+            // spare tile can still be exchanged to widen the next acceptance.
+            var first=ranked[0];
+            // Respect a wider line explicitly promoted by the multi-draw forecast.
+            int minOuts=first==lead?first.Outs-2:first.Outs;
+            var tied=ranked.Where(c=>c.Distance==first.Distance&&f.Bonus(c.Tile)<=f.Bonus(first.Tile)&&
+                (first.Distance==1?Math.Abs(c.Adjusted-first.Adjusted)<.001&&c.Outs==first.Outs:
+                 first.Distance>=3&&c.Adjusted>=first.Adjusted*.95&&c.Outs>=minOuts)).ToList();
+            if(tied.Count>1){
+                var hand=Tiles.Counts(f.Ids);var known=f.Known;
+                int pool=known.Sum(n=>Math.Max(0,4-n));
+                if(first.Distance==1)foreach(var c in tied){
+                    int id=Tiles.Base(c.Tile);hand[id]--;
+                    c.UpgradeOuts=UpgradeAfterMiss(f,hand,known,c,pool,ConcealedReds(f,c.Tile));
+                    hand[id]++;
+                }
+                // For a slow hand, prefer to release a spare tile before
+                // opponents declare, keeping a safer exit of similar utility.
+                // Require actual discards before pricing reserve safety.
+                var risk=new double[34];
+                var candidates=tied.Select(c=>Tiles.Base(c.Tile)).Distinct().ToArray();
+                for(int seat=1;seat<=3;seat++){
+                    var river=new bool[34];
+                    foreach(var t in f.Rivers.Concat(f.EarlierDiscards).Where(t=>t.Seat==seat))river[Tiles.Base(t.Id)]=true;
+                    if(!river.Any(v=>v))continue;
+                    foreach(int id in candidates)risk[id]+=RonRisk(id,known,river)/3;
+                }
+                var best=tied.OrderByDescending(c=>first.Distance==1?c.UpgradeOuts+3*risk[Tiles.Base(c.Tile)]:
+                    -SpareTilePotential(f,Tiles.Base(c.Tile),hand,known)+risk[Tiles.Base(c.Tile)]).First();
+                ranked.Remove(best);ranked.Insert(0,best);
+            }
+        }
+        if(ranked[0].Distance>=2&&unthreatened&&f.OpponentGroups.Any(g=>g.Called>=0))
             KeepSafetyReserve(f,ranked);
         return ranked;
     }
@@ -199,7 +239,10 @@ public partial class Strategy {
         for(int seat=1;seat<=3;seat++){
             if(f.Riichi[seat])continue;
             var river=new bool[34];foreach(var t in discards[seat])river[Tiles.Base(t.Id)]=true;
-            int sets=f.OpponentGroups.Count(g=>g.Seat==seat&&g.Called>=0);
+            var groups=f.OpponentGroups.Where(g=>g.Seat==seat&&g.Called>=0).ToArray();
+            int sets=groups.Length;
+            if(sets>=3||sets==2&&(groups.SelectMany(g=>g.Ids).Sum(id=>f.Bonus(id))>=2||
+                OpenFlushSuit(groups,discards[seat].Select(t=>Tiles.Base(t.Id)))>=0))continue;
             double payment=f.SeatWind==27+seat?8400:5600;
             var loss=ranked.ToDictionary(c=>c,c=>payment*RonRisk(Tiles.Base(c.Tile),known,river));
             foreach(var cut in ranked){
@@ -272,6 +315,16 @@ public partial class Strategy {
         }
         return ways;
     }
+    static double SpareTilePotential(Frame f,int tile,int[] hand,int[] known){
+        if(tile>=27)return Math.Max(0,4-known[tile])*(1+f.HonorHan(tile));
+        double value=ShapeLost(tile,hand,known);
+        for(int adjacent=tile-1;adjacent<=tile+1;adjacent+=2){
+            if(adjacent<0||adjacent>=27||adjacent/9!=tile/9)continue;
+            int low=Math.Min(tile,adjacent)%9;
+            value+=.12*Math.Max(0,4-known[adjacent])*(low>0&&low<7?2:1)*(1+f.Bonus(adjacent));
+        }
+        return value;
+    }
     static void KeepSafetyReserve(Frame f,List<Choice> ranked){
         var first=ranked[0];
         // Within the resolution of the offensive model, keep an exit against
@@ -313,12 +366,27 @@ public partial class Strategy {
         if(rank==6)risk+=.021*Route(tile+1,tile+2,known);
         return risk;
     }
+    static int OpenFlushSuit(TileGroup[] groups,IEnumerable<int> river){
+        if(groups.Length<2)return -1;
+        var suits=groups.SelectMany(g=>g.Ids).Select(Tiles.Base).Where(id=>id<27).Select(id=>id/9).Distinct().ToArray();
+        if(suits.Length!=1)return -1;
+        int suit=suits[0];
+        var suited=river.Where(id=>id<27).ToArray();
+        int inside=suited.Count(id=>id/9==suit);
+        return suited.Length-inside>=6&&inside<=2&&suited.Count(id=>id/9==suit&&!Outside(id))<=1?suit:-1;
+    }
     static void AssessDiscards(Frame f,List<Choice> choices){
         int[] known=f.Known;
+        int unseen=Math.Max(1,known.Sum(n=>Math.Max(0,4-n)));
         int lastDiscardHan=f.LastDiscard(known)?1:0;
         var discards=f.Rivers.Concat(f.EarlierDiscards).ToLookup(t=>t.Seat,t=>Tiles.Base(t.Id));
         for(int seat=1;seat<=3;seat++){
-            if(!f.Riichi[seat])continue;
+            var groups=f.OpponentGroups.Where(g=>g.Seat==seat&&g.Called>=0).ToArray();
+            int shownBonus=groups.SelectMany(g=>g.Ids).Sum(id=>f.Bonus(id));
+            int flush=OpenFlushSuit(groups,discards[seat]);
+            double ready=f.Riichi[seat]?1:groups.Length==4?1:groups.Length==3?.55:
+                flush>=0?.45:groups.Length==2&&shownBonus>=2?.3:0;
+            if(ready==0)continue;
             var river=new bool[34];
             for(int tile=0;tile<34;tile++)river[tile]=(f.PassedAfterRiichi[seat]&(1UL<<tile))!=0;
             foreach(int tile in discards[seat])river[tile]=true;
@@ -326,9 +394,18 @@ public partial class Strategy {
             // donor's red/indicator dora can raise the payment on this deal-in.
             double payment=f.SeatWind==27+seat?8400:5600;
             foreach(var choice in choices){
-                double risk=RonRisk(Tiles.Base(choice.Tile),known,river);
+                int id=Tiles.Base(choice.Tile);
+                // With four open sets only a single-tile pair wait remains.
+                double risk=groups.Length==4?(river[id]?0:(double)Math.Max(0,4-known[id])/unseen):
+                    ready*RonRisk(id,known,river);
+                double cost=payment;
+                if(flush>=0&&groups.Length<4){
+                    bool relevant=id>=27||id/9==flush;
+                    risk*=relevant?(id>=27?1.3:1.9):.4;
+                    if(relevant)cost*=1.35;
+                }
                 choice.DealInChance+=(1-choice.DealInChance)*risk;
-                choice.ExpectedLoss+=risk*payment*(1+.25*Math.Min(4,f.Bonus(choice.Tile)+lastDiscardHan));
+                choice.ExpectedLoss+=risk*cost*(1+.25*Math.Min(4,f.Bonus(choice.Tile)+shownBonus+lastDiscardHan));
             }
         }
     }

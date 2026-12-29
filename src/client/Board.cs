@@ -344,22 +344,30 @@ public partial class Vision {
         int span=(int)(view.Width*.047),width=(int)(view.Width*.024);
         int x0=view.X+(int)(cx[seat]*view.Width),y0=view.Y+(int)(cy[seat]*view.Height);
           int warm=0,pale=0,rows=0,pinkRows=0,pinkHead=0,pinkTail=0;
+          int greenRows=0,whiteRows=0,blueWhiteRows=0;
         for(int i=-span*2/3;i<=span/2;i+=Math.Max(1,span/28)){
-              int red=0,gold=0,pink=0;
+              int red=0,gold=0,pink=0,green=0,white=0,blue=0;
             for(int j=-width/2;j<=width/2;j++){
                 int x=x0+(vertical?j:i),y=y0+(vertical?i:j),k=y*p.Stride+3*x;
                 int r=p.Data[k+2],g=p.Data[k+1],b=p.Data[k];
+                if(g>135&&g-r>45&&g-b>50)green++;
+                if(r>160&&b>160&&g>175)white++;
+                if(b>140&&b-r>23&&g-r>13)blue++;
                   if(r>180&&r-g>30&&r-b>15&&Math.Abs(g-b)<40)pink++;
                   if(r>180&&r-g>61&&g>b+12)red++;
                 else if(r>194&&g>=151&&r-g>=13&&r-g<=74&&g>b+33)gold++;
             }
+              if(green>=width*.10&&green<=width*.60)greenRows++;
+              if(white>=width*.10&&white<=width*.65)whiteRows++;
+              if(white>=width*.15&&blue>=width*.08)blueWhiteRows++;
               if(pink>=width*.10&&pink<=width*.72){
                   pinkRows++;if(i< -span/4)pinkHead++;if(i>0)pinkTail++;
               }
               if(red+gold<1||red+gold>width*.45)continue;
             rows++;if(red>=2)warm++;if(gold>=2)pale++;
         }
-          return rows>=13&&warm>=4&&pale>=4||pinkRows>=14&&pinkHead>=3&&pinkTail>=3;
+          return rows>=13&&warm>=4&&pale>=4||pinkRows>=14&&pinkHead>=3&&pinkTail>=3||
+              greenRows>=10&&whiteRows>=4||blueWhiteRows>=7&&whiteRows>=12;
     }
     // Normalized cyan strokes of the first character of the round label.
     static readonly int[][] windGlyphs={
@@ -428,8 +436,13 @@ public partial class Vision {
         return seat==2?ratio>1.48:ratio<1.49;
     }
     static bool CrosswiseInSet(Surface s,List<Surface> tiles,int seat){
+        if(seat==2){
+            double aspect=(double)s.Box.Width/s.Box.Height;
+            double narrowest=tiles.Min(t=>(double)t.Box.Width/t.Box.Height);
+            return aspect>1.48&&aspect>narrowest*1.22;
+        }
         if(Crosswise(s,seat))return true;
-        if(seat==2||s.Back||tiles.Any(t=>t.Back))return false;
+        if(s.Back||tiles.Any(t=>t.Back))return false;
         double ratio=(double)s.Box.Width/s.Box.Height;
         return ratio<1.80&&tiles.Where(t=>t!=s).All(t=>ratio<.76*t.Box.Width/t.Box.Height);
     }
@@ -441,6 +454,11 @@ public partial class Vision {
             bool cross=CrosswiseInSet(s,tiles,seat);
             var angle=cross?(RotateFlipType)(((int)upright+1)%4):upright;
             var value=SurfaceTile(p,s,angle,true);
+            if(cross&&!value.Accepted&&tiles.Count==3&&tiles.All(t=>!t.Back)){
+                var otherTiles=tiles.Where(t=>t!=s).Select(t=>SurfaceTile(p,t,upright,true)).ToArray();
+                int inferred=UniqueChiTile(value,otherTiles[0],otherTiles[1]);
+                if(inferred>=0){ids.Add(inferred);sides++;called=inferred;continue;}
+            }
             if(!cross&&!value.Accepted&&value.Id>=9&&value.Id<18){
                 var opposite=SurfaceTile(p,s,(RotateFlipType)(((int)angle+2)%4));
                 if(opposite.Id==value.Id&&opposite.Error<value.Error)value=opposite;
@@ -504,7 +522,7 @@ public partial class Vision {
                 foreach(int n in new[]{4,3}){
                     if(i+n>faces.Count)continue;
                     var group=faces.GetRange(i,n);
-                    var cross=group.Where(s=>!s.Back&&Crosswise(s,seat)).ToList();
+                    var cross=group.Where(s=>!s.Back&&CrosswiseInSet(s,group,seat)).ToList();
                     Surface stacked=null;
                     if(n==4&&cross.Count==2&&Stacked(cross[0],cross[1],horizontal)){
                         stacked=cross.FirstOrDefault(s=>{
@@ -577,6 +595,20 @@ public partial class Vision {
         if(last.Accepted&&last.Id!=completions[0])return null;
         return new TileGroup{Ids=new[]{called.Id,upright.Id,completions[0]},Called=called.Id,Left=left.Box.Left};
     }
+    // A chi from the preceding player has its called tile on the left.
+    // Two confident upright reads can disambiguate a foreshortened glyph.
+    int CalledChi(Pixels p,List<Surface> faces,HandTile side){
+        if(faces.Count!=3||faces.Any(s=>s.Back)||faces.Skip(1).Any(s=>s.Box.Width>1.36*s.Box.Height))return -1;
+        var a=SurfaceTile(p,faces[1],RotateFlipType.RotateNoneFlipNone,true);
+        var b=SurfaceTile(p,faces[2],RotateFlipType.RotateNoneFlipNone,true);
+        return UniqueChiTile(side,a,b);
+    }
+    static int UniqueChiTile(HandTile side,HandTile a,HandTile b){
+        if(!a.Accepted||!b.Accepted||Tiles.Base(a.Id)==Tiles.Base(b.Id))return -1;
+        var candidates=Enumerable.Range(0,37).Where(i=>side.Scores[i]<.15&&
+            side.Scores[i]-side.Error<.032&&LegalGroup(new[]{i,a.Id,b.Id})).ToArray();
+        return candidates.Length==1?candidates[0]:-1;
+    }
     bool ParseGroups(Pixels p,List<Surface> baseline,List<Surface> all,int at,int remaining,int w,List<TileGroup> groups){
         if(remaining==0)return at==baseline.Count;
         foreach(int count in new[]{4,3}){
@@ -590,6 +622,10 @@ public partial class Vision {
                 if(tile.Back){ids.Add(-1);continue;}
                 bool horizontal=tile.Box.Width>tile.Box.Height*1.36;
                 var value=SurfaceTile(p,tile,horizontal?RotateFlipType.Rotate90FlipNone:RotateFlipType.RotateNoneFlipNone,true);
+                if(horizontal&&tile==tiles[0]&&!value.Accepted){
+                    int inferred=CalledChi(p,tiles,value);
+                    if(inferred>=0){ids.Add(inferred);sideCount++;side=tile;called=inferred;continue;}
+                }
                 if(horizontal&&!value.Accepted){
                     var other=SurfaceTile(p,tile,RotateFlipType.Rotate270FlipNone,true);
                     bool agreed=value.Id==other.Id&&Math.Min(value.Error,other.Error)<.32&&Math.Max(value.Margin,other.Margin)>.075;

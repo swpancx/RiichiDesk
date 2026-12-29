@@ -4,8 +4,14 @@ using System.Drawing;
 using System.IO;
 using System.Collections.Generic;
 using System.Windows.Forms;
+using System.Reflection;
+
+[assembly: AssemblyVersion(RiichiDesk.Release.Version)]
+[assembly: AssemblyFileVersion(RiichiDesk.Release.Version)]
+[assembly: AssemblyInformationalVersion(RiichiDesk.Release.Version)]
 
 namespace RiichiDesk {
+internal static class Release { public const string Version="1.0.0"; }
 sealed class TableHint : Form {
     public TableHint(){
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
@@ -64,9 +70,9 @@ public class Desk : Form {
     Font F(float n,bool bold=false){return new Font("Microsoft YaHei UI",n*1.4f,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
     public Desk() {
         pilot=new TablePilot(strategy);
-        Text="日麻手牌助手";BackColor=Paper;ForeColor=Ink;Font=F(10);AutoScaleMode=AutoScaleMode.None;
+        Text="日麻手牌助手 v"+Release.Version;BackColor=Paper;ForeColor=Ink;Font=F(10);AutoScaleMode=AutoScaleMode.None;
         ClientSize=new Size(980,680);MinimumSize=new Size(940,675);StartPosition=FormStartPosition.CenterScreen;
-        var title=new Label();LabelAt(title,"日麻手牌助手",26,17,460,45,24,true);
+        var title=new Label();LabelAt(title,Text,26,17,460,45,24,true);
         var subtitle=new Label();LabelAt(subtitle,"四人日麻  /  手牌与副露分析",29,64,510,26,11,false);subtitle.ForeColor=Muted;
         AddButton("导入截图",28,108,105,delegate{OpenFile();},true);
         AddButton("观察窗口",142,108,105,delegate{Arm(false);},false);
@@ -186,7 +192,7 @@ public class Desk : Form {
             }else{
                 choices=strategy.Rank(f);var best=choices[0];headline.Text="建议切 "+Tiles.Name(best.Tile);
                 detail.Text="切后"+Distance(best.Distance)+"，"+best.Draws.Count+" 种进张，理论最多 "+best.Outs+" 枚。";
-                if(f.Riichi.Skip(1).Any(r=>r))detail.Text+=" 对各立直家的本次放铳估损合计 "+best.ExpectedLoss.ToString("F0")+" 点。";
+                if(choices.Any(a=>a.ExpectedLoss>0)||f.Riichi.Skip(1).Any(r=>r))detail.Text+=" 这张牌对立直或明显副露威胁的放铳估损约 "+best.ExpectedLoss.ToString("F0")+" 点。";
                 else detail.Text+=" 进攻估值按预计和率和打点计算。";
                 if(best.NextOuts>0)detail.Text+=" 进到一向听后平均约 "+best.NextOuts.ToString("F1")+" 枚进张。";
                 if(best.KeepsSafeTile)detail.Text="切后"+Distance(best.Distance)+"，有效进张 "+best.Outs+" 枚。进攻估值接近，保留副露对手打过的安全牌。";
@@ -206,9 +212,10 @@ public class Desk : Form {
         bool estimate=first!="待摸牌";
         var row=new ListViewItem(new[]{first,Distance(a.Distance),a.Outs+" 枚",estimate?a.WinChance.ToString("P1"):"—",
             estimate&&a.WinChance>0?a.WinPoints.ToString("F0"):"—",estimate?a.Expected.ToString("F0"):"—",
-            estimate&&current.Riichi.Skip(1).Any(r=>r)?a.ExpectedLoss.ToString("F0"):"—",estimate?a.Adjusted.ToString("F0"):"—",Names(a.Draws)});
+            estimate&&(choices.Any(c=>c.ExpectedLoss>0)||current.Riichi.Skip(1).Any(r=>r))?a.ExpectedLoss.ToString("F0"):"—",estimate?a.Adjusted.ToString("F0"):"—",Names(a.Draws)});
         row.ToolTipText=Names(a.Draws)+YakuNote(a);
-        if(estimate&&current.Riichi.Skip(1).Any(r=>r))row.ToolTipText+="　对立直家的本切估计放铳率 "+a.DealInChance.ToString("P1");
+        if(estimate&&(a.ExpectedLoss>0||current.Riichi.Skip(1).Any(r=>r)))row.ToolTipText+="　本切估计放铳率 "+a.DealInChance.ToString("P1");
+        if(a.DeclarationCost>0)row.ToolTipText+="　追立时的立直棒及后续摸切估损 "+a.DeclarationCost.ToString("F0")+" 点";
         if(a.NextOuts>0)row.ToolTipText+="　一向听平均进张 "+a.NextOuts.ToString("F1")+" 枚";
         if(a.UpgradeOuts>0)row.ToolTipText+="　未进张时，改良后平均多 "+a.UpgradeOuts.ToString("F1")+" 枚有效牌";
         if(a.PreferDama)row.ToolTipText+="　默听最低荣和 "+a.MinimumDamaRon+" 点";

@@ -6,6 +6,7 @@ using System.Collections.Generic;
 namespace RiichiDesk {
 public class CallLine {
     public int A,B,Called,Distance,Value,Outs;
+    public int FirstCut=-1;
     public double Expected;
     public bool UnclearYaku;
     public bool Matches(int a,int b){return (A==a&&B==b)||(A==b&&B==a);}
@@ -186,6 +187,7 @@ public class TablePilot {
                     Rivers=f.Rivers.Where(t=>t!=remove).ToList(),PastRiver=f.PastRiver,EarlierDiscards=f.EarlierDiscards,Riichi=f.Riichi,PassedAfterRiichi=f.PassedAfterRiichi};
                 if(!after.Valid){line.Value=0;continue;}
                 int[] retained=Tiles.Counts(after.Ids);
+                int[] visible=after.Known;
                 if(kind==Command.Kan){
                     line.Distance=strategy.Shanten(retained,after.Open);
                     // A new indicator helps opponents too. A third or fourth
@@ -199,22 +201,31 @@ public class TablePilot {
                     line.Expected=strategy.WaitExpectation(after,true,ordinaryTurns)-100*exposure*(1+Math.Max(0,after.Open-2));
                 }
                 else{
-                    var best=strategy.Rank(after,turns).FirstOrDefault(a=>!group.Forbids(a.Tile));
+                    var cuts=strategy.Rank(after,turns).Where(a=>!group.Forbids(a.Tile)).ToList();
+                    var best=cuts.FirstOrDefault();
                     if(best==null){line.Value=0;continue;}
+                    foreach(var cut in cuts.Where(a=>a.Adjusted>pass)){
+                        int id=Tiles.Base(cut.Tile);retained[id]--;
+                        bool ok=CallHasRoute(after,retained,visible,cut.Distance,beforeYaku,f.Closed);
+                        retained[id]++;
+                        if(ok){best=cut;break;}
+                    }
+                    line.FirstCut=best.Tile;
                     line.Expected=best.Adjusted;
                     retained[Tiles.Base(best.Tile)]--;line.Distance=best.Distance;line.Outs=best.Outs;
                 }
-                int[] visible=after.Known;
-                int legal=strategy.OpenYakuDistance(after,retained,visible,true);
-                bool secured=strategy.EstablishedOpenYaku(after,retained);
-                bool livePair=Enumerable.Range(27,7).Any(i=>retained[i]==2&&after.HonorHan(i)>0&&visible[i]<4);
-                bool improves=legal<beforeYaku&&legal==line.Distance&&(!f.Closed||legal<=1||livePair);
-                bool ready=line.Distance==0&&legal==0;
-                line.UnclearYaku=!(secured||improves||ready);
+                line.UnclearYaku=!CallHasRoute(after,retained,visible,line.Distance,beforeYaku,f.Closed);
                 line.Value=line.Expected>pass&&!line.UnclearYaku?1:0;
             }
         }
         if(callCache.Count>=12)callCache.Clear();callCache[key]=options;return options;
+    }
+    bool CallHasRoute(Frame after,int[] retained,int[] visible,int distance,int beforeYaku,bool wasClosed){
+        if(strategy.EstablishedOpenYaku(after,retained))return true;
+        int legal=strategy.OpenYakuDistance(after,retained,visible,true);
+        if(distance==0&&legal==0)return true;
+        bool livePair=Enumerable.Range(27,7).Any(i=>retained[i]==2&&after.HonorHan(i)>0&&visible[i]<4);
+        return legal<beforeYaku&&legal==distance&&(!wasClosed||legal<=1||livePair);
     }
     List<Choice> Choices(Frame f){
         if(cachedChoices!=f.AnalysisKey){ranked=strategy.Rank(f);cachedChoices=f.AnalysisKey;}
@@ -461,6 +472,17 @@ public class TablePilot {
                     }
                     if(added.Count==1)forbidden=added;
                 }
+            }
+        }
+        // Reuse the evaluated first discard only if the observed hand matches
+        // exactly what remains after consuming the two tiles of that call.
+        if(beforeCall!=null&&forbidden.Count==1&&f.Open==beforeCall.Open+1&&beforeCall.Riichi.SequenceEqual(f.Riichi)){
+            var meld=forbidden[0];var sorted=f.Ids.OrderBy(i=>i).ToArray();
+            foreach(var line in lines.Where(l=>l.Value>0&&l.Called==Tiles.Base(meld.Called)&&l.FirstCut>=0)){
+                var expected=beforeCall.Ids.ToList();
+                if(!expected.Remove(line.A)||!expected.Remove(line.B)||!expected.OrderBy(i=>i).SequenceEqual(sorted))continue;
+                int slot=f.Row.FindIndex(t=>t.Id==line.FirstCut&&!t.Disabled);
+                if(slot>=0&&!meld.Forbids(line.FirstCut))return Tile(f,slot);
             }
         }
         foreach(var c in Choices(f)){

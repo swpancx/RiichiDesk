@@ -144,7 +144,7 @@ public partial class Strategy {
     }
     Return ReadyValue(Frame f,int[] c,int[] known,Choice waits,int pool,int turns,int red,HashSet<int> discarded,bool compareDeclaration=false){
         if(turns<=0||pool==0)return new Return();
-        bool furiten=Furiten(c,known,f.Open,waits,discarded);double ron=0,self=0,ronPoints=0,selfPoints=0;
+        bool furiten=Furiten(c,known,f.Open,waits,discarded);
         bool canDeclare=f.Closed&&(f.Riichi[0]||f.MayDeclare);
         Return[][] upgrades=null;
         if(compareDeclaration&&canDeclare&&!f.Riichi[0]&&!furiten&&waits.Outs>0){
@@ -157,17 +157,17 @@ public partial class Strategy {
             waits.PreferDama=KeepDama(f,waits)||upgrades!=null;
         }
         bool declare=canDeclare&&!waits.PreferDama;
-        foreach(int w in waits.Draws){
-            c[w]++;int copies=Math.Max(0,4-known[w]);
-            int t=WinValue(f,c,w,red,true,false,declare),r=furiten?0:WinValue(f,c,w,red,false,false,declare);
-            c[w]--;if(t>0){self+=copies;selfPoints+=copies*t;}if(r>0){ron+=copies;ronPoints+=copies*r;}
-        }
         // Each cycle models one own draw and one effective random opponent
         // discard opportunity across the other three seats.
-        double pr=ron/pool,per=pr+(1-pr)*self/pool;
+        double pr;
+        // For a hand already worth mangan the existing value-hand policy in
+        // KeepDama decides the declaration. Price marginal chases separately.
+        bool chasing=compareDeclaration&&declare&&!f.Riichi[0]&&f.Riichi.Skip(1).Any(r=>r)&&
+            waits.MinimumDamaRon<(f.SeatWind==27?12000:8000);
+        Return immediate=ReadyCycle(f,c,known,waits,pool,red,declare,furiten,out pr,chasing);
+        double per=immediate.Chance;
         if(upgrades!=null){
             var result=new Return();
-            var immediate=new Return{Chance=per,Points=(ronPoints+(1-pr)*selfPoints)/pool};
             for(int t=0;t<turns;t++){
                 var next=immediate;
                 next.Add(result,1-per);
@@ -179,8 +179,55 @@ public partial class Strategy {
             }
             return result;
         }
-        double chance=1-Math.Pow(1-per,turns);
-        return new Return{Chance=chance,Points=per>0?chance*(ronPoints+(1-pr)*selfPoints)/(pool*per):0};
+        var value=RepeatCycle(immediate,turns);
+        if(chasing){
+            // The player recovers their deposit on a win. Against an existing
+            // declaration, a nonwinning draw also has to be discarded after riichi.
+            double deposit=1000*(1-value.Chance);
+            var costs=Enumerable.Range(0,34).Select(id=>new Choice{Tile=id}).ToList();
+            AssessDiscards(f,costs);
+            double exit=costs.Where(a=>c[a.Tile]>0).Min(a=>a.ExpectedLoss);
+            double locked=costs.Where(a=>!waits.Draws.Contains(a.Tile)).Sum(a=>
+                Math.Max(0,4-known[a.Tile])*Math.Max(0,a.ExpectedLoss-exit))/pool;
+            double cost=deposit+(1-pr)*locked;
+            if(!furiten&&waits.MinimumDamaRon>0){
+                double damaRon;
+                var silent=RepeatCycle(ReadyCycle(f,c,known,waits,pool,red,false,false,out damaRon),turns);
+                if(silent.Points>=value.Points-cost){waits.PreferDama=true;return silent;}
+            }
+            waits.DeclarationCost=cost;
+        }
+        return value;
+    }
+    Return ReadyCycle(Frame f,int[] c,int[] known,Choice waits,int pool,int red,bool declare,bool furiten,out double pr,bool priceUra=false){
+        double ron=0,self=0,ronPoints=0,selfPoints=0;
+        foreach(int w in waits.Draws){
+            c[w]++;int copies=Math.Max(0,4-known[w]);
+            double t=WinValue(f,c,w,red,true,false,declare),r=furiten?0:WinValue(f,c,w,red,false,false,declare);
+            if(priceUra&&pool>1){
+                // Marginalize one hidden indicator over the unseen copies,
+                // removing the winning draw from that pool.
+                var weight=new int[5];
+                var all=Tiles.Counts(f.Meld);
+                for(int indicator=0;indicator<34;indicator++){
+                    int d=Tiles.DoraAfter(indicator);
+                    weight[Math.Min(4,c[d]+all[d])]+=Math.Max(0,4-known[indicator]-(indicator==w?1:0));
+                }
+                double baseSelf=t,baseRon=r;
+                for(int extra=1;extra<=4;extra++)if(weight[extra]>0){
+                    double share=(double)weight[extra]/(pool-1);
+                    t+=share*(WinValue(f,c,w,red+extra,true,false,true)-baseSelf);
+                    if(!furiten)r+=share*(WinValue(f,c,w,red+extra,false,false,true)-baseRon);
+                }
+            }
+            c[w]--;if(t>0){self+=copies;selfPoints+=copies*t;}if(r>0){ron+=copies;ronPoints+=copies*r;}
+        }
+        pr=ron/pool;
+        return new Return{Chance=pr+(1-pr)*self/pool,Points=(ronPoints+(1-pr)*selfPoints)/pool};
+    }
+    static Return RepeatCycle(Return cycle,int turns){
+        double chance=1-Math.Pow(1-cycle.Chance,turns);
+        return new Return{Chance=chance,Points=cycle.Chance>0?chance*cycle.Points/cycle.Chance:0};
     }
     static int ConcealedReds(Frame f,int initialCut){
         int mask=0;foreach(int id in f.Ids)if(id>=34&&id!=initialCut)mask|=1<<(id-34);
@@ -362,10 +409,16 @@ public partial class Strategy {
         }
         // When a structurally fast hand has locked out riichi and tanyao,
         // count improvements to a scoring shape, including a change of wait.
+        // A live pair of value honors can advance on an opponent's discard
+        // as well as on a draw. Count one effective discard per cycle.
+        int claimable=route.Draws.Where(id=>id>=27&&c[id]==2&&f.HonorHan(id)>0)
+            .Sum(id=>Math.Max(0,4-known[id]));
         var progress=new double[legal+2];progress[0]=1;
         for(int t=0;t<turns;t++)for(int j=legal;j>=0;j--){
             double useful=j==0?outs:j==legal?6:Math.Min(14,outs);
-            double advance=progress[j]*Math.Min(1,useful/Math.Max(1,pool-j));
+            double chanceOfStep=Math.Min(1,useful/Math.Max(1,pool-j));
+            if(j==0)chanceOfStep+=(1-chanceOfStep)*claimable/pool;
+            double advance=progress[j]*chanceOfStep;
             progress[j]-=advance;progress[j+1]+=advance;
         }
         int fixedBonus=f.Meld.Sum(id=>f.Bonus(id)),han=1;
@@ -577,7 +630,7 @@ public partial class Strategy {
         int turns=forecast??ForecastTurns(f,a.Distance);
         var discards=new HashSet<int>(f.EarlierDiscards.Concat(f.Rivers).Where(t=>t.Seat==0).Select(t=>Tiles.Base(t.Id)));
         if(a.Distance==0){
-            double ordinary=ReadyValue(f,c,known,a,pool,turns,red,discards,true).Points;
+            double ordinary=ReadyValue(f,c,known,a,pool,turns,red,discards,true).Points-a.DeclarationCost;
             if(!replacement)return ordinary;
             double points=0;int winners=0;
             foreach(int tile in a.Draws){
