@@ -418,6 +418,7 @@ public partial class Vision {
         if(expected<=0||expected>4||row[0].X<p.Width*.08||row[0].X>p.Width*.15)return;
         List<Surface> baseline;
         ReadVisibleGroups(b,p,f,row,out baseline);
+        if(f.CheckedLayout)return;
         // Blank upright and sideways faces can pick up a dark edge when a
         // baseline crop is resized. Their measured face silhouettes are stronger evidence.
         if(f.Groups.Any(g=>g.Ids.All(id=>id==31)))return;

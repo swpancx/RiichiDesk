@@ -1024,8 +1024,12 @@ public partial class Vision {
             }
         }
         if(baseline.Count<needed*3||baseline.Count>needed*4)return;
+        var baseTiles=baseline;
+        if(!f.Replay&&baseTiles.Any(t=>t.Box.Width>1.36*t.Box.Height&&
+            faces.Any(u=>!baseTiles.Contains(u)&&Above(u,t,w)))&&ReviewLayout(b,f,true))return;
         var groups=new List<TileGroup>();
         if(!ParseGroups(p,baseline,faces,0,needed,w,groups)){
+            if(!f.Replay&&ReviewLayout(b,f,false))return;
             if(!f.Replay||baseline.Count<3)return;
             var edge=ReplayEdgeGroup(p,view,baseline.Take(3).ToList(),faces,w);
             if(edge==null)return;

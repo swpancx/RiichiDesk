@@ -1,9 +1,9 @@
 {
-  "tag": "v3.1",
+  "tag": "v3.2",
   "sl": true,
   "models": true,
   "temporal": false,
-  "sha256": "d0484786b23f245c268b22a8dd8d76d4e33cffc7e203d81626804dd73114e338",
+  "sha256": "83aac9d6ad5b7bd0c3308fc6cc118e474fdc8a349c4d6d4e2dd9e280568175ca",
   "sources": [
     "src/Release.cs",
     "src/Desktop.cs",
@@ -22,6 +22,7 @@
     "src/client/HandAnalysis.cs",
     "src/client/KanReview.cs",
     "src/client/MatchLoop.cs",
+    "src/client/MeldReview.cs",
     "src/client/ModelView.cs",
     "src/client/OfferContrast.cs",
     "src/client/OfferVision.cs",
@@ -31,6 +32,7 @@
     "src/client/Response.cs",
     "src/client/RouteReader.cs",
     "src/client/SlPilot.cs",
+    "src/client/StallCapture.cs",
     "src/client/Vision.cs"
   ],
   "resources": [

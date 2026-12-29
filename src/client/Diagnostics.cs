@@ -10,7 +10,7 @@ using System.Windows.Forms;
 
 namespace RiichiDesk {
 // One producer (the monitor thread). All file I/O runs on a bounded writer.
-// Nothing here receives a screenshot, a window title, player names or handles.
+// The text writer sees only the local filename. StallImages owns PNG encoding.
 internal sealed class MatchLog : IDisposable {
     const int Limit=1024*1024, Keep=10;
     readonly BlockingCollection<string> queue=new BlockingCollection<string>(256);
@@ -87,17 +87,18 @@ public partial class Desk {
     int frameNo;
     bool wasPanel;
     void SetupDiagnostics(){
+        captures=new StallImages(journal.Folder,text=>journal.Write("卡顿截图",text));
         diagnosticButton.Name="Diagnostics";
         StyleButton(diagnosticButton,"诊断日志",364,22,113,false);
         diagnosticButton.Click+=delegate{ShowLog();};
         Controls.Add(diagnosticButton);diagnosticButton.BringToFront();
-        Disposed+=delegate{journal.Dispose();};
+        Disposed+=delegate{captures.Dispose();journal.Dispose();};
     }
     void ShowLog(){
         if(running)Stop("已暂停监控，可以查看诊断日志。");
         using(var dialog=new Form{Text="本地诊断日志 · "+Release.Display,ClientSize=new Size(895,520),
                                    StartPosition=FormStartPosition.CenterParent}){
-            var note=new Label{Text="仅保存在本机，最多保留 10 个约 1 MB 的文件。F7 不会清空日志。"+
+            var note=new Label{Text="仅保存在本机。最多 10 份日志，卡顿截图在 Stalls 文件夹，保留最近 20 张。F7 不清空。"+
                 (journal.Failure==""?"":"    写入失败 "+journal.Failure+"，可复制下方内容。"),AutoEllipsis=true};
             note.SetBounds(14,14,865,28);dialog.Controls.Add(note);
             var box=new TextBox{ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Both,WordWrap=false,

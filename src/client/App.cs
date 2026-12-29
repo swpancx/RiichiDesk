@@ -162,6 +162,7 @@ public partial class Desk : Form {
         var b=new Button();StyleButton(b,t,x,y,w,accent);b.Click+=delegate{click();};
     }
     void Stop(string message){
+        stalled.Reset();
         if(running)TraceEvent("停止",string.IsNullOrEmpty(message)?"监控结束":message);
         modelChoice.Enabled=true;
         interrupted=false;
@@ -177,6 +178,7 @@ public partial class Desk : Form {
         if(LogFolder!=null&&message!="")BeginInvoke(new Action(Close));
     }
     void ResetTable(){
+        stalled.Reset();
         TraceEvent("重置","清空当前牌桌和待执行动作，保留日志及模型");
         wasPanel=false;watchKey="";
         bool reconnect=interrupted;
@@ -368,7 +370,7 @@ public partial class Desk : Form {
             if(binding&&!BindGame())return;
             if(Desktop.GetForegroundWindow()!=target||!Desktop.Game(target)){
                 if(cycle.Active&&Desktop.Game(target)){
-                    tip.Hide();cycle.Debounce();status.Text="连打暂停 · 等待原雀魂窗口回到前台    F8 停止";return;
+                    stalled.Reset();tip.Hide();cycle.Debounce();status.Text="连打暂停 · 等待原雀魂窗口回到前台    F8 停止";return;
                 }
                 resumeAuto=automatic;Stop("目标窗口已切换。点击重置可清空本局并重新连接。"+(recentOffer==""?"":Environment.NewLine+"上次操作　"+recentOffer));interrupted=true;return;
             }
@@ -377,10 +379,10 @@ public partial class Desk : Form {
             var clock=System.Diagnostics.Stopwatch.StartNew();
             if(bounds!=lastBounds){cycle.Debounce();pilot.Moved();scenes.Reset();lastKey="";lastBounds=bounds;}
             using(var b=Desktop.Capture(bounds)){
-                if(cycle.Active&&RouteFrame(b,bounds))return;
+                if(cycle.Active&&RouteFrame(b,bounds)){stalled.Reset();return;}
                 bool changed;
                 Frame f=RepairTable(b,scenes.Read(b,ReadTable,out changed).ForTick());
-                if(cycle.Active&&!OnTable(f))return;
+                if(cycle.Active&&!OnTable(f)){CheckStall(b,bounds,f);return;}
                 bool result=f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish||h.Kind==Command.Ended);
                 if(result){
                     rivers.Reset();scenes.Reset();vision.ClearBoardCache();
@@ -398,7 +400,7 @@ public partial class Desk : Form {
                 var move=automatic?pilot.PlanAutomatic(b,vision,f):pilot.Plan(b,vision,f);
                 DisplaySL(pilot,f,b,move);
                 if(automatic&&pilot.AutoWinStatus!="")origin+="  ·  "+pilot.AutoWinStatus;
-                string prompt=DescribeOffer(f,move,pilot);tip.Display(bounds,prompt);
+                string prompt=DescribeOffer(f,move,pilot);
                 if(prompt!="")recentOffer=prompt;
                 string action=move!=null?(move.Kind==Command.Discard?"切牌":Hit.Name(move.Kind)):
                     f.Valid&&f.Waiting?"手牌已读，等待摸牌或鸣牌提示":"等待读到稳定的操作或手牌";
@@ -406,8 +408,12 @@ public partial class Desk : Form {
                 string decision=!automatic?"仅观察":ready?"等待复核":move==null?"未执行":"等待稳定或防重复";
                 TraceFrame("识别",f,move,pilot,decision,clock.ElapsedMilliseconds,b.Size);
                 if(!ready){
+                    CheckStall(b,bounds,f);
+                    if(stalled.UnresolvedHand&&prompt=="")prompt="手牌或副露未读全，暂停切牌，正在重新识别";
+                    tip.Display(bounds,prompt);
                     status.Text=origin+"  ·  "+(prompt!=""?prompt:action)+"     F8 停止";return;
                 }
+                tip.Display(bounds,prompt);
                 // Re-read the live geometry after strategy evaluation to account
                 // for a moved window, a transition, or a click by the user.
                 if(Desktop.Bounds(target)!=bounds||Desktop.GetForegroundWindow()!=target){
@@ -423,15 +429,18 @@ public partial class Desk : Form {
                     string mismatch=TablePilot.Recheck(move,verify,false);
                     TraceFrame("复核",fresh,verify,pilot,mismatch==""?"通过":mismatch,clock.ElapsedMilliseconds,check.Size);
                     if(mismatch!=""){
+                        CheckStall(b,bounds,f);
                         if(prompt!="")tip.Display(bounds,"画面已变化，请确认当前选项");return;
                     }
                     if(HotkeyPending())return;
                     string reason;
                     if(!Desktop.Click(target,bounds,verify.Area,out reason)){
+                        CheckStall(b,bounds,f);
                         TraceEvent("点击失败",Hit.Name(verify.Kind)+" "+reason);
                         status.Text=reason;Log(reason);if(prompt!=""){recentOffer="请手动"+Hit.Name(verify.Kind)+"　·　"+reason;tip.Display(bounds,recentOffer);}timer.Interval=100;return;
                     }
                     timer.Interval=200;
+                    stalled.Reset();
                     TraceEvent("点击已发出",Hit.Name(verify.Kind)+" "+BoundsText(verify.Area)+" 耗时="+clock.ElapsedMilliseconds+"ms，等待牌桌确认");
                     RecordDiscard(fresh,verify);
                     pilot.Sent(verify,fresh,check);

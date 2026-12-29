@@ -182,15 +182,18 @@ public partial class Vision {
             }
             if(trio.Any(s=>s.Back)||turned.Count!=1)return null;
             var side=turned[0];
-            if(faces.Any(s=>!row.Contains(s)&&Math.Abs(s.Box.Left-side.Box.Left)<w*.40&&
-                Math.Abs(s.Box.Bottom-side.Box.Top)<w*.30))return null;
+            var raised=faces.Where(s=>!row.Contains(s)&&Above(s,side,w)).ToList();
+            if(raised.Count>1)return null;
             var upright=trio.Where(t=>t!=side).Select(t=>SurfaceTile(p,t,RotateFlipType.RotateNoneFlipNone,true)).ToArray();
             var horizontal=SurfaceTile(p,side,RotateFlipType.Rotate90FlipNone,true);
             f.RecordRecovery("牌面"+n+"["+string.Join(",",upright.Concat(new[]{horizontal}).Select(t=>t.Id+(t.Accepted?"":"?")))+"]");
             var group=expected==null?ReadIndependent(upright,horizontal):expected[n];
-            if(group==null)return null;
-            var ids=MatchSet(group,upright,horizontal,trio.IndexOf(side));
-            if(ids==null)return null;
+            var ids=group==null?null:MatchSet(group,upright,horizontal,trio.IndexOf(side));
+            if(raised.Count!=0||ids==null){
+                var reviewed=ReviewOpenSet(p,trio,side,raised.FirstOrDefault(),f,expected==null?null:expected[n]);
+                if(reviewed==null)return null;
+                groups.Add(reviewed);continue;
+            }
             groups.Add(new TileGroup{Ids=ids,Called=group.Called,Left=trio[0].Box.Left});
         }
         if(offset!=row.Count)return null;
