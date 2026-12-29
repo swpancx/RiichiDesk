@@ -414,7 +414,8 @@ public partial class Vision {
                     if(corrected!=null){tile=corrected;recovered=true;}
                 }
                 if(!tile.Accepted){
-                    if(unread!=null)unread.Add(new RiverTile{Seat=seat,Id=-1,Position=place,Highlighted=highlighted,Sideways=sideways});
+                    if(unread!=null)unread.Add(new RiverTile{Seat=seat,Id=-1,Position=place,Highlighted=highlighted,
+                        Sideways=sideways,Shape=surface,Rotation=rot});
                     continue;
                 }
                 if(highlighted&&side&&tile.Id<9){

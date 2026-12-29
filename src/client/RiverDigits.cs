@@ -18,7 +18,17 @@ public partial class Vision {
             var zoom=RankRead(normal,true);
             if(zoom.Id!=1||zoom.Error>.10||zoom.Margin<.12)return null;
             var full=RankRead(normal,false);
-            if(full.Id!=1||full.Error>.08||full.Margin<.015)return null;
+            if(full.Id!=1||full.Error>.08)return null;
+            if(full.Margin<.015){
+                // Only a sharply separated second whole-face reading with
+                // matching rank can resolve a near tie on the lower glyph.
+                using(var tight=FlatFace(p,slot.Shape,slot.Rotation,.07)){
+                    var whole=RankRead(tight,false,true);
+                    var top=RankRead(tight,true,true);
+                    if(whole.Id!=1||whole.Error>.075||whole.Margin<.05||
+                       top.Id!=1||top.Error>.08||top.Margin<.14)return null;
+                }
+            }
             using(var wide=FlatFace(p,slot.Shape,slot.Rotation,.025))
             using(var scaled=new Bitmap(wide,48,64)){
                 var alt=RankRead(scaled,false);
@@ -50,7 +60,7 @@ public partial class Vision {
     }
     // A preceding row can occlude the lower glow. Require a centred,
     // downward-pointing lime marker and the lit side of the same face.
-    static bool FarMarker(Pixels p,Rectangle box){
+    static bool FarMarker(Pixels p,Rectangle box,bool right=false){
         bool Lit(int x,int y){
             int k=y*p.Stride+3*x;
             if(y<0||x<0||3*x+2>=p.Stride||k+2>=p.Data.Length)return false;
@@ -60,17 +70,20 @@ public partial class Vision {
         int w=box.Width,h=box.Height,cx=box.Left+w/2;
         int lit=0;
         for(int y=box.Top+h/3;y<box.Bottom;y++){
-            for(int x=box.Left-w/3;x<box.Left;x++){
+            int start=right?box.Right:box.Left-w/3;
+            for(int x=start;x<start+w/3;x++){
                 if(Lit(x,y)){lit++;break;}
             }
         }
         if(lit<h/3)return false;
         int wide=0,narrow=0;
-        for(int y=box.Top-h*4/5;y<box.Top-h/8;y++){
+        if(right)w=Math.Min(w,h*5/4);
+        for(int y=box.Top-(right?h:h*4/5);y<box.Top-h/8;y++){
             int length=0;
             for(int x=cx-w/3;x<=cx+w/3;x++)if(Lit(x,y))length++;
             if(length>=w*.37&&Lit(cx,y))wide++;
-            else if(wide>=2&&length>=w*.08&&length<=w*.29&&Lit(cx,y))narrow++;
+            else if(wide>=2&&length>=w*.08&&length<=w*.29&&
+                (Lit(cx,y)||right&&(Lit(cx+w/8,y)||Lit(cx-w/8,y))))narrow++;
         }
         return wide>=Math.Max(2,h/12)&&narrow>=Math.Max(2,h/16);
     }

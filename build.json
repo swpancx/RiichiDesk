@@ -1,9 +1,9 @@
 {
-  "tag": "v3.5.1",
+  "tag": "v3.5.2",
   "sl": true,
   "models": true,
   "temporal": true,
-  "sha256": "1c75b81fb0a0d7c68062f621dbda170ca00ed724455a75579b05138074f0d0d1",
+  "sha256": "cf17fb20acb19cc8b4e5eff1fa3661801e06082c3528db5a82eaa4292c361d32",
   "sources": [
     "src/Release.cs",
     "src/Desktop.cs",
@@ -20,6 +20,7 @@
     "src/client/DrawReview.cs",
     "src/client/HandAnalysis.cs",
     "src/client/KanReview.cs",
+    "src/client/MarkedTail.cs",
     "src/client/MatchLoop.cs",
     "src/client/MeldReview.cs",
     "src/client/ModelView.cs",

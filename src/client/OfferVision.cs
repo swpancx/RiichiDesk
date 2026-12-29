@@ -181,6 +181,7 @@ public partial class Vision {
         var areas=RiverAreas(view);int w=view.Width;
         var p=new Pixels(b);
         if(f.PonOnly&&MarkFarTail(p,f))return;
+        if(RecheckMarkedTail(p,f))return;
         bool chi=f.Buttons.Any(h=>h.Kind==Command.Chi);
         var recovered=new List<RiverTile>();
         for(int seat=1;seat<=(chi?1:3);seat++){
