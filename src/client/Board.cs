@@ -289,14 +289,18 @@ public partial class Vision {
                 var rot=orientations[seat];
                 if(sideways)rot=(RotateFlipType)(((int)rot+1)%4);
                 var tile=SurfaceTile(p,surface,rot);
-                if(side&&(!tile.Accepted||tile.Error>.035)){
+                if((side||seat==2)&&(!tile.Accepted||tile.Error>.018)){
                     using(var flat=FlatFace(p,surface,rot))
                     using(var normal=new Bitmap(flat,48,64)){
                         var candidate=Match(normal,new Rectangle(Point.Empty,normal.Size),true,true,H,false,true);
                         bool familiar=candidate.Id==1||candidate.Id==3;
                         bool additional=candidate.Id==4||candidate.Id==7;
-                        if(candidate.Accepted&&(familiar&&candidate.Error<.12||additional&&candidate.Error<.075)&&
+                        bool extraRank=candidate.Id==1||candidate.Id==6;
+                        if(candidate.Accepted&&(side&&(familiar&&candidate.Error<.12||additional&&candidate.Error<.075)||
+                            extraRank&&candidate.Error<.065)&&
                            (!tile.Accepted||candidate.Error+.025<tile.Error))tile=candidate;
+                        else if(side&&tile.Accepted&&tile.Id<9&&candidate.Id<9&&tile.Margin<.045&&
+                            candidate.Margin<.015&&tile.Error>.09)tile=candidate;
                     }
                 }
                 if(sideways&&!tile.Accepted)tile=SurfaceTile(p,surface,(RotateFlipType)(((int)rot+2)%4));
@@ -576,6 +580,13 @@ public partial class Vision {
                 var otherTiles=tiles.Where(t=>t!=s).Select(t=>SurfaceTile(p,t,upright,true)).ToArray();
                 int inferred=UniqueChiTile(value,otherTiles[0],otherTiles[1]);
                 if(inferred>=0){ids.Add(inferred);sides++;called=inferred;continue;}
+                // Two identical upright faces only admit a pon. Require the
+                // crosswise face to prefer that same rank by a clear margin.
+                // Fives need independent confirmation of their red markings.
+                if(otherTiles.All(t=>t.Accepted&&t.Id==value.Id)&&value.Id<34&&
+                    (value.Id>=27||value.Id%9!=4)&&value.Error<.29&&value.Margin>.12){
+                    ids.Add(value.Id);sides++;called=value.Id;continue;
+                }
             }
             if(!cross&&!value.Accepted&&value.Id>=9&&value.Id<18){
                 var opposite=SurfaceTile(p,s,(RotateFlipType)(((int)angle+2)%4));

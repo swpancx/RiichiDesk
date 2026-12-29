@@ -90,6 +90,8 @@ public partial class Vision {
             riverMan.Add(new KeyValuePair<int,double[]>(2*y+1,Glyph(atlas,new Rectangle(x,y*64,48,64),false)));
         using(var atlas=Asset("river-extra.png"))foreach(int id in new[]{4,7})
             riverMan.Add(new KeyValuePair<int,double[]>(id,Glyph(atlas,new Rectangle(0,id==4?0:64,48,64),false)));
+        using(var atlas=Asset("river-ranks.png"))for(int row=0;row<3;row++)
+            riverMan.Add(new KeyValuePair<int,double[]>(row==2?6:1,Glyph(atlas,new Rectangle(0,64*row,48,64),false)));
         using(var atlas=Asset("meld-man.png"))for(int id=0;id<9;id++)for(int y=0;y<atlas.Height;y+=64){
             if(atlas.GetPixel(id*48+24,y+32).A!=0)
                 meldMan.Add(new KeyValuePair<int,double[]>(id,Glyph(atlas,new Rectangle(id*48,y,48,64),false)));

@@ -27,6 +27,7 @@ public class Choice {
     public double NextOuts,DealInChance,ExpectedLoss,DeclarationCost;
     public double UpgradeOuts;
     public bool KeepsSafeTile;
+    internal bool HasCallableRoute,PairForecast;
     public bool PreferDama;
     public int MinimumDamaRon,DrawTenpaiCredit;
     public double Adjusted {get{return (1-DealInChance)*(Expected+FirstWinCredit+DrawTenpaiCredit-DeclarationCost)-ExpectedLoss;}}
@@ -324,7 +325,40 @@ public partial class Strategy {
                 .OrderByDescending(a=>a.TenpaiDraws==null?a.Outs:a.TenpaiOuts).FirstOrDefault();
             if(wider!=null){ranked.Remove(wider);ranked.Insert(0,wider);}
         }
+        if(unthreatened&&f.Closed)CompareBackupShapes(f,ranked);
         return ranked;
+    }
+    void CompareBackupShapes(Frame f,List<Choice> ranked){
+        var lead=ranked[0];
+        if(!lead.PairForecast&&!DeepForecast(f,lead.Distance,ForecastTurns(f,lead.Distance)))return;
+        var hand=Tiles.Counts(f.Ids);var known=f.Known;
+        var close=ranked.Where(a=>a.Distance==lead.Distance&&a.PairForecast==lead.PairForecast&&
+            a.Adjusted>=lead.Adjusted-Math.Abs(lead.Adjusted)*.015&&f.Bonus(a.Tile)<=f.Bonus(lead.Tile)&&
+            (lead.PairForecast||a.Outs==lead.Outs)).ToList();
+        if(close.Count<2)return;
+        var options=close.Select(a=>{
+            int tile=Tiles.Base(a.Tile);hand[tile]--;
+            int distance=StandardShanten(hand,0),outs=0;
+            for(int i=0;i<34;i++)if(known[i]<4){
+                hand[i]++;if(StandardShanten(hand,0)<distance)outs+=4-known[i];hand[i]--;
+            }
+            // Isolated interior tiles have two ways to start a two-sided
+            // block. A neighbor already serving another block has less value.
+            double extra=0;
+            if(tile<27)for(int neighbor=tile-1;neighbor<=tile+1;neighbor+=2){
+                if(neighbor<0||neighbor>=27||neighbor/9!=tile/9)continue;
+                int lo=Math.Min(tile,neighbor)%9;
+                if(lo>0&&lo<7&&hand[neighbor]==0){
+                    extra+=Math.Max(0,4-known[neighbor])/(1.0+ShapeLost(neighbor,hand,known));
+                }
+            }
+            hand[tile]++;
+            return new {Cut=a,Distance=distance,Outs=outs,Spare=extra};
+        }).OrderBy(v=>v.Distance).ThenByDescending(v=>v.Outs).ThenBy(v=>v.Spare).Select(v=>v.Cut).ToList();
+        // Keep the display order consistent with the same comparison for all
+        // candidates in this small EV band, preserving the other positions.
+        int next=0;
+        for(int i=0;i<ranked.Count;i++)if(close.Contains(ranked[i]))ranked[i]=options[next++];
     }
     static void RankDefensiveAlternatives(Frame f,List<Choice> ranked){
         if(f.EstimatedWall<4)return;
@@ -344,6 +378,10 @@ public partial class Strategy {
                 // Account for a second open threat now, or the chance of a
                 // new declaration before we need our next safe discard.
                 if(sets>=2)scores[cut]-=.05*sets*loss[cut];
+                if(sets==0&&cut.ExpectedLoss==0&&cut.Distance>=2){
+                    double late=Math.Max(0,Math.Min(1,(36-f.EstimatedWall)/24.0));
+                    scores[cut]-=.05*late*loss[cut];
+                }
                 if(sets==0){
                     var remaining=ranked.Where(c=>c!=cut||copies[cut.Tile].Count()>1);
                     scores[cut]-=.05*remaining.Select(c=>c.ExpectedLoss+loss[c]).DefaultIfEmpty(0).Min();

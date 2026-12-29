@@ -238,6 +238,7 @@ public class TablePilot {
     bool CallHasRoute(Frame after,int[] retained,int[] visible,int distance,int beforeYaku,bool wasClosed,Choice cut){
         if(cut!=null&&distance==0)return cut.WinningOuts>0;
         if(cut!=null&&cut.TenpaiDraws!=null&&cut.TenpaiOuts==0)return false;
+        if(cut!=null&&cut.HasCallableRoute)return true;
         if(strategy.EstablishedOpenYaku(after,retained))return true;
         int legal=strategy.OpenYakuDistance(after,retained,visible,true);
         if(distance==0&&legal==0)return true;

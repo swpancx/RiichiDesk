@@ -1,11 +1,12 @@
 {
-  "tag": "v1.2.0",
+  "tag": "v1.3.0",
   "sl": false,
   "models": false,
   "temporal": false,
   "sha256": null,
   "sources": [
     "src/ExpectedValue.cs",
+    "src/CallableHands.cs",
     "src/client/Board.cs",
     "src/client/Buttons.cs",
     "src/client/Pilot.cs",
@@ -15,6 +16,7 @@
     "src/Desktop.cs"
   ],
   "resources": [
+    "assets/river-ranks.png,river-ranks.png",
     "assets/river-extra.png,river-extra.png",
     "assets/river-man.png,river-man.png",
     "assets/meld-man.png,meld-man.png",

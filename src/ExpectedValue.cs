@@ -275,6 +275,12 @@ public partial class Strategy {
             }
             c[w]--;if(t>0){self+=copies;selfPoints+=copies*t;}if(r>0){
                 double offered=copies/(1+.75*f.Bonus(w));
+                if(f.Closed&&waits.Draws.Count==1&&c.Count(n=>n==2)==6){
+                    // A seven-pairs tanki competes for other players' spare tiles.
+                    // Middle tiles can fit three runs, an end tile one, honors none.
+                    int sequences=w>=27?0:Math.Min(3,1+Math.Min(w%9,8-w%9));
+                    offered*=1.65-.28*sequences;
+                }
                 ron+=offered;ronPoints+=offered*r;
             }
         }
@@ -535,6 +541,53 @@ public partial class Strategy {
         }
         return pair+(1-pair)*sequence;
     }
+    // Follow a pair improvement, commit its discard, then choose the next
+    // tanki with the remaining turns. A third or fourth copy is expendable
+    // but cannot count as a second pair of that tile.
+    Return[] PairDraws(Frame f,int[] c,int[] known,int pool,int turns,int redMask,HashSet<int> discarded){
+        var result=new Return[turns+1];
+        if(turns<=0)return result;
+        if(c.Count(n=>n>=2)==6){
+            var waits=Evaluate13(c,known);
+            if(waits.Distance!=0)return result;
+            int red=Enumerable.Range(0,3).Count(i=>(redMask&(1<<i))!=0);
+            var one=ReadyValue(f,c,known,waits,pool,1,red,discarded);
+            for(int h=1;h<=turns;h++)result[h]=RepeatCycle(one,h);
+            return result;
+        }
+        double advances=0;
+        for(int draw=0;draw<34;draw++)if(c[draw]==1&&known[draw]<4){
+            double rate=(double)(4-known[draw])/pool;
+            c[draw]++;known[draw]++;
+            var best=new Return[turns];
+            for(int cut=0;cut<34;cut++)if(c[cut]>0&&c[cut]!=2){
+                c[cut]--;
+                if(c.Count(n=>n>0)>=7){
+                    bool added=discarded.Add(cut);
+                    int mask=DropsRed(cut,c,redMask)?redMask&~(1<<(cut/9)):redMask;
+                    var next=PairDraws(f,c,known,pool-1,turns-1,mask,discarded);
+                    for(int t=1;t<turns;t++)if(next[t].Points>best[t].Points)best[t]=next[t];
+                    if(added)discarded.Remove(cut);
+                }
+                c[cut]++;
+            }
+            c[draw]--;known[draw]--;
+            advances+=rate;
+            for(int t=2;t<=turns;t++)result[t].Add(best[t-1],rate);
+        }
+        for(int t=2;t<=turns;t++)result[t].Add(result[t-1],1-advances);
+        return result;
+    }
+    Return ComparePairRoutes(Frame f,int[] c,int[] known,Choice a,int pool,int turns,int mask,HashSet<int> discarded,Return ordinary,int cut){
+        var best=PairBlockForecast.Compare(f,c,known,a,pool,turns,mask,ordinary,cut);
+        if(f.Open==0&&a.Distance==2&&turns>=3&&c.Count(n=>n>=2)==4&&c.Count(n=>n>0)>=7){
+            var pairs=PairDraws(f,c,known,pool,turns,mask,discarded)[turns];
+            if(pairs.Points+FirstWinCredit(f,pairs.Chance)>best.Points+FirstWinCredit(f,best.Chance)){
+                a.HasCallableRoute=false;a.PairForecast=true;return pairs;
+            }
+        }
+        return best;
+    }
     static double ProjectedPayment(int han,double bonus,bool dealer){
         int full=(int)bonus;double extra=bonus-full;
         return (1-extra)*Payment(han+full,30,false,dealer)+extra*Payment(han+full+1,30,false,dealer);
@@ -709,7 +762,11 @@ public partial class Strategy {
                     miss*=1-first;
                 }
             }
-            points+=pick*(ProjectedPayment(scoringHan+f.HonorHan(i),bonus,dealer)-basePoints);
+            // Calling the third copy gives up riichi. Only a self-drawn
+            // triplet can earn both that han and the closed route's riichi.
+            double closedGain=ProjectedPayment(scoringHan+f.HonorHan(i),bonus,dealer)-basePoints;
+            double openGain=f.Closed?Math.Max(0,ProjectedPayment(scoringHan-1+f.HonorHan(i),bonus,dealer)-basePoints):closedGain;
+            points+=pick*(closedGain+2*openGain)/3;
         }
         int outside=Ends.Sum(i=>c[i]);
         if(a.Distance==2&&outside>0&&outside<=a.Distance&&f.Meld.All(id=>!Outside(Tiles.Base(id)))){
@@ -798,6 +855,7 @@ public partial class Strategy {
                 double keep=Math.Max(.80,1-option*.65);
                 r.Points*=keep;r.Chance*=keep;
             }
+            r=ComparePairRoutes(f,c,known,a,pool,turns,ConcealedReds(f,a.Tile),discarded,r,a.Tile);
             a.DrawTenpaiCredit=DrawCredit(f,c,a,known,pool,turns,r.Chance);
             if(added)discarded.Remove(cut);c[cut]++;
             a.FirstWinCredit=FirstWinCredit(f,r.Chance);a.WinChance=r.Chance;a.Expected=r.Points;a.WinPoints=r.Chance>0?r.Points/r.Chance:0;
@@ -828,11 +886,13 @@ public partial class Strategy {
             var direct=OneAway(f,c,known,a,pool,turns,red,discards,mask);
             var result=WithStandardRoute(f,c,known,a,pool,turns,red,discards,mask,direct);
             result=OpenDevelopment(f,c,known,a,pool,turns,red,mask,discards,result);
+            result=PairBlockForecast.Compare(f,c,known,a,pool,turns,mask,result,-1);
             return result.Points+FirstWinCredit(f,result.Chance)+DrawCredit(f,c,a,known,pool,turns,result.Chance);
         }
         if(a.Distance==2&&turns>2||DeepForecast(f,a.Distance,turns))
             a.UpgradeOuts=UpgradeAfterMiss(f,c,known,a,pool,ConcealedReds(f,-1));
         var distant=OpenDevelopment(f,c,known,a,pool,turns,red,ConcealedReds(f,-1),discards,Distant(f,c,known,a,pool,turns,-1));
+        distant=ComparePairRoutes(f,c,known,a,pool,turns,ConcealedReds(f,-1),discards,distant,-1);
         return distant.Points+FirstWinCredit(f,distant.Chance)+DrawCredit(f,c,a,known,pool,turns,distant.Chance);
     }
 }
