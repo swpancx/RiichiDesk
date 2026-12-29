@@ -180,6 +180,7 @@ public partial class Vision {
         var view=ButtonReader.Viewport(b.Size);
         var areas=RiverAreas(view);int w=view.Width;
         var p=new Pixels(b);
+        if(f.PonOnly&&MarkFarTail(p,f))return;
         bool chi=f.Buttons.Any(h=>h.Kind==Command.Chi);
         var recovered=new List<RiverTile>();
         for(int seat=1;seat<=(chi?1:3);seat++){
@@ -229,6 +230,7 @@ public partial class Vision {
                 // Blank paper alone is insufficient evidence for an unmarked white dragon.
                 if(spot.Id==31&&!spot.Highlighted||f.Known[spot.Id]>=4)continue;
                 spot.RiichiOffer=turned&&spot.Highlighted&&OutlinedOffer(p,box);
+                spot.Sideways=turned;
                 recovered.Add(spot);
             }
         }

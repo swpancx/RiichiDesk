@@ -19,10 +19,14 @@ public partial class Vision {
         var changes=new Dictionary<int,RiverTile>();
         for(int i=0;i<f.Rivers.Count;i++){
             var slot=f.Rivers[i];
+            if(slot.NumeralRecovered){
+                f.RankReviewed=true;
+                f.RecordRecovery("对家数字复核"+slot.Id+"@"+slot.Position.X+"."+slot.Position.Y);
+            }
             if(slot.Seat!=1&&slot.Seat!=3||slot.Shape==null||slot.Id<0||slot.Id>=9||
                slot.Shape.Box.Width<1.4*slot.Shape.Box.Height)continue;
             if(pixels==null)pixels=new Pixels(image);
-            var alt=ReviewFace(pixels,slot,f,true);
+            var alt=ReviewSideTwo(pixels,slot)??ReviewFace(pixels,slot,f,true);
             if(alt!=null)changes.Add(i,alt);
         }
         if(changes.Count==0)return;

@@ -59,6 +59,7 @@ public partial class Vision {
             if(field<4&&longest>v.Width*.009){for(int x=0;x<width;x++)mask[x,y]=false;}
             else for(int x=0;x<width;x++)columns[x]|=mask[x,y];
         }
+        bool centeredZero=false;
         int value=0,count=0,bank=field<4?0:field==4?1:field<7?2:3;
         for(int x=0;x<width;){
             if(!columns[x]){x++;continue;}
@@ -78,9 +79,17 @@ public partial class Vision {
             }
             int best=errors.Min(),id=Array.IndexOf(errors,best);
             if(best>(field==7?7:16)||errors.Where((e,i)=>i!=id).Min()-best<3||count>=6)return -1;
+            // Zero points is displayed as one centred digit. A missing or
+            // clipped score must stay unknown, even if the other scores add up.
+            if(field<4&&count==0&&id==0)
+                centeredZero=Math.Abs(left+x-width)<=width*.20&&glyphHeight>=height*.35&&
+                    glyphWidth>=glyphHeight*.40&&top>0&&bottom<height-1;
             value=10*value+id;count++;
         }
-        if(field<4)return count>=3&&value%100==0?value:-1;
+        if(field<4){
+            if(count==1&&centeredZero)return 0;
+            return count>=3&&value>=100&&value%100==0?value:-1;
+        }
         return count==1?value:-1;
     }
     static TableState ReadTableState(Rectangle v,Pixels p){

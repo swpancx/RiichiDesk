@@ -1,13 +1,12 @@
 {
-  "tag": "v3.3",
+  "tag": "v3.4",
   "sl": true,
   "models": true,
   "temporal": true,
-  "sha256": "7f7a95a7e0fded30597d06b53fa332d61cdc24d582b5a14473a072cc5ecf7c04",
+  "sha256": "eae6612427a6261b7e7060218f599decf4fe9d80c76364c8b0c905980c1fc775",
   "sources": [
     "src/Release.cs",
     "src/Desktop.cs",
-    "src/client/TableState.cs",
     "src/ExpectedValue.cs",
     "src/CallableHands.cs",
     "src/SL/FeatureEncoder.cs",
@@ -31,9 +30,11 @@
     "src/client/PonEnds.cs",
     "src/client/Recovery.cs",
     "src/client/Response.cs",
+    "src/client/RiverDigits.cs",
     "src/client/RouteReader.cs",
     "src/client/SlPilot.cs",
     "src/client/StallCapture.cs",
+    "src/client/TableState.cs",
     "src/client/Vision.cs"
   ],
   "resources": [
