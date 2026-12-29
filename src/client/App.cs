@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Drawing;
 using System.IO;
@@ -8,10 +8,10 @@ using System.Reflection;
 
 [assembly: AssemblyVersion(RiichiDesk.Release.Version)]
 [assembly: AssemblyFileVersion(RiichiDesk.Release.Version)]
-[assembly: AssemblyInformationalVersion(RiichiDesk.Release.Version)]
+[assembly: AssemblyInformationalVersion(RiichiDesk.Release.Display)]
 
 namespace RiichiDesk {
-internal static class Release { public const string Version="1.9.0"; }
+internal static class Release { public const string Version="1.10.0", Display="1.10.0"; }
 sealed class TableHint : Form {
     public TableHint(){
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
@@ -96,7 +96,7 @@ public class Desk : Form {
     Font F(float n,bool bold=false){return new Font("Microsoft YaHei UI",n*1.4f,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
     public Desk() {
         pilot=new TablePilot(strategy);
-        Text="日麻手牌助手 v"+Release.Version;BackColor=Paper;ForeColor=Ink;Font=F(10);AutoScaleMode=AutoScaleMode.None;
+        Text="日麻手牌助手 v"+Release.Display;BackColor=Paper;ForeColor=Ink;Font=F(10);AutoScaleMode=AutoScaleMode.None;
         ClientSize=new Size(980,680);MinimumSize=new Size(940,675);StartPosition=FormStartPosition.CenterScreen;
         var title=new Label();LabelAt(title,Text,26,17,460,45,24,true);
         AddButton("只开自动和牌",490,22,136,delegate{Arm(true,true);},false);
@@ -195,7 +195,7 @@ public class Desk : Form {
         if(running||!current.Valid||!current.Waiting)return;
         int id=pick.SelectedIndex;
         if(current.Known[Tiles.Base(id)]>=4){status.Text="已见四张同种牌，请选择其他摸牌。";return;}
-        var f=new Frame{KokushiRoute=current.KokushiRoute,ObservedWall=current.ObservedWall<0?-1:Math.Max(0,current.ObservedWall-1),SeatWind=current.SeatWind,RoundWind=current.RoundWind,Meld=current.Meld,Groups=current.Groups,Rivers=current.Rivers,PastRiver=current.PastRiver,
+        var f=new Frame{Table=current.Table,KokushiRoute=current.KokushiRoute,ObservedWall=current.ObservedWall<0?-1:Math.Max(0,current.ObservedWall-1),SeatWind=current.SeatWind,RoundWind=current.RoundWind,Meld=current.Meld,Groups=current.Groups,Rivers=current.Rivers,PastRiver=current.PastRiver,
             OpponentGroups=current.OpponentGroups,Riichi=current.Riichi,PassedAfterRiichi=current.PassedAfterRiichi,EarlierDiscards=current.EarlierDiscards,Indicators=current.Indicators,FlashDora=current.FlashDora,FullPanel=current.FullPanel};f.Row.AddRange(current.Row);f.Row.Add(new HandTile{Id=id,Margin=1});
         ShowFrame(f,"模拟摸牌  ·  摸入"+Tiles.Name(id),null);
         status.Text="模拟结果。点击「载入示例」或「导入截图」可重新选择摸牌。";
@@ -203,7 +203,7 @@ public class Desk : Form {
     static string Distance(int n){return n==0?"听牌":n+" 向听";}
     static string Names(IEnumerable<int> ids){return string.Join("  ",ids.Select(Tiles.Name));}
     void ShowFrame(Frame f,string origin,Bitmap b){
-        current=f;source.Text=origin+(f.Replay?"  ·  牌谱回放":"")+"     |     "+f.Row.Count+" 张";
+        current=f;source.Text=origin+(f.Table.Scores==null?"":"  ·  "+(f.Table.HandNumber>0?Tiles.Name(f.RoundWind)+f.Table.HandNumber+"局  ":"")+"本家 "+f.Table.Scores[0]+" 点")+(f.Replay?"  ·  牌谱回放":"")+"     |     "+f.Row.Count+" 张";
         if(f.Open!=0)source.Text+="     |     副露 "+string.Join("  /  ",f.Groups.Select(g=>Names(g.Ids)));
         if(f.Valid)source.Text+="     |     舍牌 "+f.RiverIds.Length+" 张　对手面子 "+f.OpponentGroups.Count+" 组";
         if(f.Indicators.Length>0)source.Text+="　指示 "+Names(f.Indicators)+" → 宝牌 "+Names(f.Indicators.Select(Tiles.DoraAfter));

@@ -313,7 +313,22 @@ public partial class Strategy {
         }
         return value;
     }
-    Return ReadyCycle(Frame f,int[] c,int[] known,Choice waits,int pool,int red,bool declare,bool furiten,out double pr,bool priceUra=false){
+    internal double RonBeforeNextDraw(Frame f,int[] retained,Choice cut){
+        if(cut.Distance!=0||cut.WinningOuts==0||cut.RonDraws.Count==0)return 0;
+        var own=new HashSet<int>(f.Rivers.Concat(f.EarlierDiscards).Where(t=>t.Seat==0).Select(t=>Tiles.Base(t.Id)));
+        own.Add(Tiles.Base(cut.Tile));
+        if(cut.Draws.Any(own.Contains))return 0;
+        int[] known=f.Known;
+        int pool=known.Sum(n=>Math.Max(0,4-n));
+        if(pool==0)return 0;
+        int reds=f.Ids.Concat(f.Meld).Count(t=>t>=34)-(cut.Tile>=34?1:0);
+        double chance;
+        var ron=ReadyCycle(f,retained,known,cut,pool,reds,false,false,out chance,false,true);
+        // A win here replaces the remaining forecast and requires the
+        // initial discard to pass. This interval contains no self draw.
+        return (1-cut.DealInChance)*Math.Max(0,ron.Points-chance*cut.Expected);
+    }
+    Return ReadyCycle(Frame f,int[] c,int[] known,Choice waits,int pool,int red,bool declare,bool furiten,out double pr,bool priceUra=false,bool ronOnly=false){
         double ron=0,self=0,ronPoints=0,selfPoints=0,lockedRon=0,lockedPoints=0;
         int locked=f.Riichi.Skip(1).Count(r=>r);
         foreach(int w in waits.Draws){
@@ -355,6 +370,7 @@ public partial class Strategy {
             income+=(1-pr)*lockedPoints/pool;
             pr+=(1-pr)*lockedRon/pool;
         }
+        if(ronOnly)return new Return{Chance=pr,Points=income};
         return new Return{Chance=pr+(1-pr)*self/pool,Points=income+(1-pr)*selfPoints/pool};
     }
     static Return RepeatCycle(Return cycle,int turns){

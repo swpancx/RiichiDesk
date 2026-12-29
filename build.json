@@ -1,5 +1,5 @@
 {
-  "tag": "v1.9.0",
+  "tag": "v1.10.0",
   "sl": false,
   "models": false,
   "temporal": false,
@@ -7,6 +7,8 @@
   "sources": [
     "src/ExpectedValue.cs",
     "src/CallableHands.cs",
+    "src/client/TableState.cs",
+    "src/client/Repertoire.cs",
     "src/client/Board.cs",
     "src/client/Buttons.cs",
     "src/client/Pilot.cs",
@@ -21,6 +23,8 @@
     "assets/river-man.png,river-man.png",
     "assets/meld-man.png,meld-man.png",
     "assets/far-meld.png,far-meld.png",
+    "assets/river-characters.png,river-characters.png",
+    "assets/score-glyphs.txt,score-glyphs.txt",
     "assets/atlas.png,atlas.png",
     "assets/demo.png,demo.png",
     "assets/open-demo.png,open-demo.png",

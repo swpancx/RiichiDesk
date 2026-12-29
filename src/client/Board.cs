@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
@@ -55,11 +55,12 @@ public sealed class RiverLedger {
         f.FlashDora=flashing.OrderBy(i=>i).ToArray();
     }
     int[] earlierCalls=new int[136],priorHand;
+    int previousWall=-1,previousRound=-1,previousSeat=-1;
     readonly List<TileGroup> publicGroups=new List<TileGroup>();
     public void Reset(){
         slots.Clear();retired.Clear();claims.Clear();publicGroups.Clear();discardsBySeat.Clear();
         Array.Clear(stickFrames,0,4);Array.Clear(passedAfterRiichi,0,4);Array.Clear(riverEnds,0,4);
-        earlierCalls=new int[136];priorHand=null;indicators=new int[0];glints.Clear();flashing.Clear();
+        earlierCalls=new int[136];priorHand=null;previousWall=previousRound=previousSeat=-1;indicators=new int[0];glints.Clear();flashing.Clear();
     }
     public static bool SamePlace(RiverTile a,RiverTile b){
         return a.Seat==b.Seat&&Math.Abs(a.Position.X-b.Position.X)<95&&Math.Abs(a.Position.Y-b.Position.Y)<115;
@@ -80,8 +81,15 @@ public sealed class RiverLedger {
         if(f.Replay){Reset();return;}
         var hand=Tiles.Counts(f.Ids);
         // A fresh deal can arrive before the result panel was sampled.
-        if(priorHand!=null&&f.Open==0&&f.Rivers.Count<=4&&
-           priorHand.Zip(hand,(a,b)=>Math.Max(0,b-a)).Sum()>=5)Reset();
+        if(priorHand!=null&&priorHand.Zip(hand,(a,b)=>Math.Max(0,b-a)).Sum()>=5){
+            bool wallRestart=previousWall>=0&&f.ObservedWall>=previousWall+4;
+            bool rotated=f.Table.HandNumber>0&&previousRound>0&&f.Table.HandNumber!=previousRound&&
+                f.SeatWind>=27&&previousSeat>=27&&f.SeatWind!=previousSeat;
+            if(f.Open==0&&f.Rivers.Count<=4||wallRestart||rotated)Reset();
+        }
+        if(f.ObservedWall>=0)previousWall=f.ObservedWall;
+        if(f.Table.HandNumber>0)previousRound=f.Table.HandNumber;
+        if(f.SeatWind>=27)previousSeat=f.SeatWind;
         bool following=priorHand!=null;priorHand=hand;
         if(f.Indicators.Length>=indicators.Length)indicators=f.Indicators;
         int declaredBeforeFrame=0;
@@ -352,7 +360,14 @@ public partial class Vision {
                     }
                     glow=Math.Max(glow,line);
                 }
-                result.Add(new RiverTile{Seat=seat,Id=Tiles.Base(tile.Id),Highlighted=glow>=5||OutlinedOffer(p,box),Position=place});
+                bool highlighted=glow>=5||OutlinedOffer(p,box);
+                if(highlighted&&side&&tile.Id<9){
+                    using(var flat=FlatFace(p,surface,rot))using(var normalized=new Bitmap(flat,48,64)){
+                        var offer=Match(normalized,new Rectangle(Point.Empty,normalized.Size),true,true,H,false,true,false,true);
+                        if(offer.Id<9&&offer.Error<.045&&offer.Margin>.05&&offer.Error+.015<tile.Error)tile=offer;
+                    }
+                }
+                result.Add(new RiverTile{Seat=seat,Id=Tiles.Base(tile.Id),Highlighted=highlighted,Position=place});
             }
         }
         return result;
@@ -499,7 +514,7 @@ public partial class Vision {
     static bool DecoratedSideDeposit(Rectangle view,Pixels p,int seat){
         double center=seat==1?.429:.572;
         for(int shift=-3;shift<=3;shift++){
-            int pale=0,gold=0,edges=0,bright=0,amber=0;
+            int pale=0,gold=0,edges=0,bright=0,amber=0,lemon=0;
             for(int y=0;y<22;y++){
                 int a=0,b=0;
                 for(int x=-3;x<=3;x++){
@@ -510,11 +525,12 @@ public partial class Vision {
                     if(Math.Abs(x)==3){if(r<125&&g<125&&blue<145)edges++;continue;}
                     if(r>150&&Math.Abs(r-g)<25&&Math.Abs(r-blue)<35){a++;if(r>223)bright++;}
                     if(r>185&&g>95&&g<222&&r-g>22&&g-blue>40){b++;if(r-g>64)amber++;}
+                    else if(r>235&&g>218&&blue<150&&g-blue>85){b++;lemon++;}
                 }
                 if(a>=3)pale++;
                 if(b>=3)gold++;
             }
-            if(edges>=30&&(pale>=18&&bright>=18||gold>=19&&amber>=20))return true;
+            if(edges>=30&&(pale>=18&&bright>=18||gold>=19&&(amber>=20||lemon>=45)))return true;
         }
         return false;
     }

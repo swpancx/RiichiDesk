@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Collections.Generic;
 
@@ -364,6 +364,7 @@ public partial class Strategy {
                 a.Adjusted>0&&locked.Adjusted-a.Adjusted<=.15*locked.ExpectedLoss);
             Promote(ranked,exit,"末巡没有可荣和的进张，先切风险较低的牌，保留回听机会");
         }
+        DiscardPreference.Apply(f,ranked);
         return ranked;
     }
     // Break close model ties using retained blocks. Never spend a red/dora,
@@ -1023,6 +1024,44 @@ public partial class Strategy {
                 choice.ExpectedLoss+=risk*cost*(1+.25*Math.Min(4,f.Bonus(choice.Tile)+shownBonus+lastDiscardHan));
             }
         }
+    }
+    // A formal tenpai with no legal winning tile earns settlement only
+    // if it survives the next draw. Compare each tsumogiri risk with the
+    // option to abandon tenpai; free swaps can keep the shape instead.
+    internal double FormalTenpaiExposure(Frame f,int[] hand,Choice cut){
+        if(!f.NearDraw||f.EstimatedWall<4||cut.Distance!=0||cut.WinningOuts>0||
+            !f.Riichi.Skip(1).Any(x=>x)||cut.DrawTenpaiCredit<=0)return 0;
+        var known=f.Known;var risks=Enumerable.Range(0,34).Select(id=>new Choice{Tile=id}).ToList();
+        AssessDiscards(f,risks);double sum=0;int pool=0;
+        for(int draw=0;draw<34;draw++){
+            int copies=Math.Max(0,4-known[draw]);if(copies==0)continue;
+            pool+=copies;double loss=Math.Min(cut.DrawTenpaiCredit,risks[draw].ExpectedLoss);
+            hand[draw]++;
+            for(int d=0;d<34&&loss>0;d++)if(d!=draw&&hand[d]>0&&risks[d].ExpectedLoss<loss){
+                hand[d]--;if(Shanten(hand,f.Open)==0)loss=risks[d].ExpectedLoss;hand[d]++;
+            }
+            hand[draw]--;sum+=copies*loss;
+        }
+        return pool==0?0:sum/pool;
+    }
+    // Passing a chi leaves an immediate draw followed by a discard. Estimate
+    // the cheapest discard at the best attainable shanten for that draw.
+    internal double NextDrawDiscardCost(Frame f,double continuation){
+        if(continuation<=0||!f.Riichi.Skip(1).Any(x=>x))return 0;
+        int[] hand=Tiles.Counts(f.Ids),known=f.Known;
+        var risk=Enumerable.Range(0,34).Select(id=>new Choice{Tile=id}).ToList();
+        AssessDiscards(f,risk);double cost=0;int pool=0;
+        for(int draw=0;draw<34;draw++){
+            int copies=Math.Max(0,4-known[draw]);if(copies==0)continue;
+            hand[draw]++;int distance=2;double cheapest=continuation;
+            for(int discard=0;discard<34;discard++)if(hand[discard]>0){
+                hand[discard]--;int shanten=Shanten(hand,f.Open);hand[discard]++;
+                if(shanten<distance){distance=shanten;cheapest=continuation;}
+                if(shanten==distance)cheapest=Math.Min(cheapest,risk[discard].ExpectedLoss);
+            }
+            hand[draw]--;pool+=copies;cost+=copies*cheapest;
+        }
+        return pool==0?0:cost/pool;
     }
     List<Choice> RankKnown(int[] ids,int[] known,bool twoDraw=true){
         if(cache.Count>45000) cache.Clear();

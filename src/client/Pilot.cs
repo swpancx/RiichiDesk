@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Drawing;
 using System.Collections.Generic;
@@ -122,7 +122,7 @@ public class TablePilot {
         return f;
     }
     static Frame WithTable(Frame repaired,Frame f){
-        repaired.Buttons=f.Buttons;repaired.Rivers=f.Rivers;repaired.OpponentGroups=f.OpponentGroups;repaired.Riichi=f.Riichi;
+        repaired.Table=f.Table;repaired.Buttons=f.Buttons;repaired.Rivers=f.Rivers;repaired.OpponentGroups=f.OpponentGroups;repaired.Riichi=f.Riichi;
         repaired.PassedAfterRiichi=f.PassedAfterRiichi;repaired.PastRiver=f.PastRiver;repaired.EarlierDiscards=f.EarlierDiscards;
         repaired.UnreadRiverPlaces=f.UnreadRiverPlaces;
         repaired.ObservedWall=f.ObservedWall;repaired.SeatWind=f.SeatWind;repaired.RoundWind=f.RoundWind;repaired.Indicators=f.Indicators;repaired.FullPanel=f.FullPanel;repaired.FlashDora=f.FlashDora;repaired.PossiblePrompt=f.PossiblePrompt;return repaired;
@@ -193,6 +193,7 @@ public class TablePilot {
             if(f.NearDraw&&offeredDiscard!=null)
                 turns=Math.Min(turns,(f.EstimatedWall+4-offeredDiscard.Seat)/4);
             double pass=strategy.WaitExpectation(f,false,turns);
+            double? nextDiscardCost=null;
             if(kind!=Command.Kan){
                 var variants=new List<CallLine>();
                 foreach(var line in options)
@@ -212,7 +213,7 @@ public class TablePilot {
                 used.Add(incoming);
                 var group=new TileGroup{Called=incoming,Ids=used.ToArray()};
                 var remove=offeredDiscard??f.Rivers.FirstOrDefault(t=>t.Seat!=0&&t.Id==incoming);
-                var after=new Frame{Row=hand,Groups=f.Groups.Concat(new[]{group}).ToList(),Meld=f.Meld.Concat(used).ToArray(),
+                var after=new Frame{Table=f.Table,Row=hand,Groups=f.Groups.Concat(new[]{group}).ToList(),Meld=f.Meld.Concat(used).ToArray(),
                     ObservedWall=f.EstimatedWall,SeatWind=f.SeatWind,RoundWind=f.RoundWind,Indicators=f.Indicators,FullPanel=f.FullPanel,FlashDora=f.FlashDora,OpponentGroups=f.OpponentGroups,
                     Rivers=f.Rivers.Where(t=>t!=remove).ToList(),PastRiver=f.PastRiver,EarlierDiscards=f.EarlierDiscards,Riichi=f.Riichi,PassedAfterRiichi=f.PassedAfterRiichi};
                 if(!after.Valid){line.Value=0;continue;}
@@ -247,6 +248,8 @@ public class TablePilot {
                     firstCut=best;line.FirstCut=best.Tile;
                     line.Expected=best.Adjusted;
                     retained[Tiles.Base(best.Tile)]--;line.Distance=best.Distance;line.Outs=best.Outs;
+                    if(kind==Command.Chi&&!f.NearDraw&&afterTurns<turns)
+                        line.Expected+=strategy.RonBeforeNextDraw(after,retained,best);
                 }
                 bool drawRoute=kind!=Command.Kan&&after.NearDraw&&line.Distance<start&&(line.Distance==0||line.Distance==1&&line.Outs>0&&after.EstimatedWall>=4);
                 line.UnclearYaku=!drawRoute&&!CallHasRoute(after,retained,visible,line.Distance,beforeYaku,f.Closed,firstCut);
@@ -281,7 +284,15 @@ public class TablePilot {
                             line.WeakChi=true;
                     }
                 }
-                line.Value=line.Expected>pass&&!line.UnclearYaku&&!line.WeakChi&&!line.BreaksRun?1:0;
+                if(firstCut!=null)
+                    line.Expected-=strategy.FormalTenpaiExposure(after,retained,firstCut);
+                double passValue=pass;
+                if(kind==Command.Chi&&start==1&&line.Distance==0&&firstCut!=null&&
+                   firstCut.RonDraws.Count>0&&turns>0&&f.Riichi.Skip(1).Any(x=>x)){
+                    if(!nextDiscardCost.HasValue)nextDiscardCost=strategy.NextDrawDiscardCost(f,pass);
+                    passValue-=nextDiscardCost.Value;
+                }
+                line.Value=line.Expected>passValue&&!line.UnclearYaku&&!line.WeakChi&&!line.BreaksRun?1:0;
             }
         }
         if(callCache.Count>=12)callCache.Clear();callCache[key]=options;return options;

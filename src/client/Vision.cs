@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -24,6 +24,7 @@ public class TileGroup {
     }
 }
 public class Frame {
+    public TableState Table=new TableState();
     public List<HandTile> Row=new List<HandTile>(); public bool Replay,PossiblePrompt;
     internal List<HandTile[]> Pairs;
     public int[] Meld=new int[0];
@@ -55,8 +56,9 @@ public class Frame {
     public bool LastDiscard(int[] known){return EstimatedWall==0&&!Waiting&&known.All(n=>n<=4)&&!Buttons.Any(h=>h.Kind==Command.Riichi);}
     public bool NearDraw {get{return EstimatedWall>=0&&EstimatedWall<=16;}}
     public bool LateDama {get{return EstimatedWall>=0&&EstimatedWall<=8;}}
-    public bool MayDeclare {get{int left=EstimatedWall;return left<0||left>=4||Buttons.Any(h=>h.Kind==Command.Riichi);}}
-    public string AnalysisKey {get{return Signature+"|"+KokushiRoute+"|"+SeatWind+"|"+RoundWind+"|"+Closed+"|"+EstimatedWall+"|"+MayDeclare+"|"+string.Join(",",Indicators)+"|"+FullPanel+"|"+string.Join(",",FlashDora)+"|"+string.Join(",",RiverIds.OrderBy(x=>x))+"|"+string.Join("/",OpponentGroups.Select(g=>g.Seat+"."+g.Called+"."+string.Join(",",g.Ids)))+"|"+string.Join(",",Riichi)+"|"+string.Join(",",PassedAfterRiichi)+"|"+string.Join(",",Rivers.Concat(EarlierDiscards).Select(t=>t.Seat*34+Tiles.Base(t.Id)).Distinct().OrderBy(i=>i));}}
+    public bool MayDeclare {get{int left=EstimatedWall;return (Table.Scores==null||Table.Scores[0]>=1000)&&
+        (left<0||left>=4||Buttons.Any(h=>h.Kind==Command.Riichi));}}
+    public string AnalysisKey {get{return Signature+"|"+Table.Key+"|"+KokushiRoute+"|"+SeatWind+"|"+RoundWind+"|"+Closed+"|"+EstimatedWall+"|"+MayDeclare+"|"+string.Join(",",Indicators)+"|"+FullPanel+"|"+string.Join(",",FlashDora)+"|"+string.Join(",",RiverIds.OrderBy(x=>x))+"|"+string.Join("/",OpponentGroups.Select(g=>g.Seat+"."+g.Called+"."+string.Join(",",g.Ids)))+"|"+string.Join(",",Riichi)+"|"+string.Join(",",PassedAfterRiichi)+"|"+string.Join(",",Rivers.Concat(EarlierDiscards).Select(t=>t.Seat*34+Tiles.Base(t.Id)).Distinct().OrderBy(i=>i));}}
     public int[] Known {get{return Tiles.Counts(Ids.Concat(Meld).Concat(RiverIds).Concat(ExposedIds).Concat(Indicators));}}
     public int Open {get{return Groups.Count>0?Groups.Count:Meld.Length/3;}}
     public bool Waiting {get{return Row.Count==13-3*Open;}}
@@ -68,6 +70,7 @@ public partial class Vision {
     const int W=20,H=30;
     readonly double[][] library=new double[41][];
     readonly double[][] exposedLibrary=new double[41][];
+    readonly List<KeyValuePair<int,double[]>> offers=new List<KeyValuePair<int,double[]>>();
     readonly List<KeyValuePair<int,double[]>> riverMan=new List<KeyValuePair<int,double[]>>();
     readonly List<KeyValuePair<int,double[]>> flatLibrary=new List<KeyValuePair<int,double[]>>();
     readonly List<KeyValuePair<int,double[]>> meldMan=new List<KeyValuePair<int,double[]>>();
@@ -93,6 +96,9 @@ public partial class Vision {
             riverMan.Add(new KeyValuePair<int,double[]>(id,Glyph(atlas,new Rectangle(0,id==4?0:64,48,64),false)));
         using(var atlas=Asset("river-ranks.png"))for(int row=0;row<3;row++)
             riverMan.Add(new KeyValuePair<int,double[]>(row==2?6:1,Glyph(atlas,new Rectangle(0,64*row,48,64),false)));
+        using(var atlas=Asset("river-characters.png"))for(int id=0;id<9;id++)for(int x=0;x<atlas.Width;x+=48)
+            if(atlas.GetPixel(x+24,id*64+32).A!=0)
+                offers.Add(new KeyValuePair<int,double[]>(id,Glyph(atlas,new Rectangle(x,id*64,48,64),false)));
         using(var atlas=Asset("meld-man.png"))for(int id=0;id<9;id++)for(int y=0;y<atlas.Height;y+=64){
             if(atlas.GetPixel(id*48+24,y+32).A!=0)
                 meldMan.Add(new KeyValuePair<int,double[]>(id,Glyph(atlas,new Rectangle(id*48,y,48,64),false)));
@@ -149,7 +155,7 @@ public partial class Vision {
         for(int k=0;k<length;k++){double a=f[k],v=t[k];error+=(a-v)*(a-v);power+=a*a+v*v;}
         return error/(power+1.4);
     }
-    HandTile Match(Bitmap b,Rectangle box,bool exposed=false,bool board=false,int rows=H,bool meld=false,bool sideRiver=false,bool far=false) {
+    HandTile Match(Bitmap b,Rectangle box,bool exposed=false,bool board=false,int rows=H,bool meld=false,bool sideRiver=false,bool far=false,bool offer=false) {
         var f=exposed?Glyph(b,box,false):Features(b,box);
         var refs=exposed?exposedLibrary:library;
         double best=2,second=2;int which=-1;
@@ -159,6 +165,8 @@ public partial class Vision {
             distances[id]=Math.Min(distances[id],Difference(f,refs[i],rows*W*3));
         }
         if(board)foreach(var reference in flatLibrary)
+            distances[reference.Key]=Math.Min(distances[reference.Key],Difference(f,reference.Value,rows*W*3));
+        if(offer)foreach(var reference in offers)
             distances[reference.Key]=Math.Min(distances[reference.Key],Difference(f,reference.Value,rows*W*3));
         if(sideRiver)foreach(var reference in riverMan)
             distances[reference.Key]=Math.Min(distances[reference.Key],Difference(f,reference.Value,rows*W*3));
@@ -586,7 +594,7 @@ public partial class Vision {
             f.Riichi=ReadSticks(view,pixels);
             for(int seat=0;seat<4;seat++)if(RedWhiteDeposit(view,pixels,seat)||ScrollDeposit(view,pixels,seat)||sideways[seat]&&ColoredStick(view,pixels,seat))f.Riichi[seat]=true;
             f.SeatWind=ReadSeatWind(view,pixels);f.RoundWind=ReadRoundWind(view,pixels);f.ObservedWall=ReadWall(view,pixels);
-            ReadIndicators(b,pixels,f);
+            ReadIndicators(b,pixels,f);f.Table=ReadTableState(view,pixels);
         }
         return f;
     }
