@@ -68,7 +68,7 @@ public sealed class RiverLedger {
     }
     // Compare places in one river, allowing for camera drift and perspective.
     // The rows of the side players extend vertically on screen.
-    static bool LaterPlace(RiverTile tile,RiverTile old){
+    internal static bool LaterPlace(RiverTile tile,RiverTile old){
         int dx=tile.Position.X-old.Position.X,dy=tile.Position.Y-old.Position.Y;
         if(tile.Seat==0||tile.Seat==2){
             int sign=tile.Seat==0?1:-1;

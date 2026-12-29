@@ -1,11 +1,10 @@
 {
-  "tag": "v2.1",
+  "tag": "v2.1-fix",
   "sl": true,
   "models": false,
   "temporal": false,
-  "sha256": "5541d2cc4b726ab46542c01213937df26dbaab81c8121cd3a0b78b343aa93e48",
+  "sha256": "d3378cb22ce4d32916aa71efa7af7dc72101899b9fcc7d9c2553a17b690cbe0c",
   "sources": [
-    "src/client/Buttons.cs",
     "src/Desktop.cs",
     "src/client/TableState.cs",
     "src/ExpectedValue.cs",
@@ -15,10 +14,12 @@
     "src/client/OnnxPolicy.cs",
     "src/client/App.cs",
     "src/client/Board.cs",
+    "src/client/Buttons.cs",
     "src/client/Decide.cs",
     "src/client/HandAnalysis.cs",
     "src/client/ModelView.cs",
     "src/client/Pilot.cs",
+    "src/client/Response.cs",
     "src/client/SlPilot.cs",
     "src/client/Vision.cs"
   ],

@@ -8,7 +8,9 @@ namespace RiichiDesk {
 public class Move {
     public Command Kind;public Rectangle Area;public string State;public int Index=-1;
     public bool Retry; internal int[] SLPair; internal bool SLPass;
-    public string Key {get{return Kind+"|"+Index+"|"+State+(SLPair==null?"":"|"+string.Join(",",SLPair));}}
+    internal string ResponseKey="";
+    internal bool NeedsConfirmation;
+    public string Key {get{return Kind+"|"+Index+"|"+State+(SLPair==null?"":"|"+string.Join(",",SLPair))+"|"+ResponseKey;}}
 }
 public partial class TablePilot {
     readonly Strategy strategy;
@@ -30,7 +32,7 @@ public partial class TablePilot {
     int[] resultColors;
     int waitFrames,settling;string waitingKey="",lastSent="",stableKey="";int stable;Rectangle stableArea;
     DateTime pendingUntil;Rectangle pendingBounds;
-    Move lastOffer;string offerLayout;DateTime retryAfter;bool retried;int missingOfferFrames;
+    Move lastOffer;string offerLayout;DateTime retryAfter;bool retried;int missingOfferFrames,lastResponseRiverSize;
     public string Hint {get;private set;}
     public bool NeedsManual {get{return lastOffer!=null&&retried;}}
     public TablePilot(Strategy s){strategy=s;}
@@ -49,6 +51,7 @@ public partial class TablePilot {
         f.KokushiRoute=same;
     }
     public void Observe(Frame f){
+        TrackResponse(f);
         if(f.Valid&&(f.Waiting||passForDiscard!=f.Signature))passForDiscard="";
         if(f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish||h.Kind==Command.Ended))ResetAutoWin();
         else if(f.Valid&&!f.Replay){
@@ -199,7 +202,7 @@ public partial class TablePilot {
             Hint="还有操作按钮待确认，请手动选择。";return null;
         }
         bool reached=declared||f.Riichi[0];
-        if(lastOffer!=null&&!retried&&DateTime.UtcNow>=retryAfter&&f.Signature==lastOffer.State&&
+        if(lastOffer!=null&&lastOffer.ResponseKey==""&&!retried&&DateTime.UtcNow>=retryAfter&&f.Signature==lastOffer.State&&
            string.Join(",",buttons.Select(h=>h.Kind).OrderBy(k=>k))==offerLayout){
             var again=buttons.FirstOrDefault(h=>h.Kind==lastOffer.Kind&&lastOffer.Area.Contains(h.Area.X+h.Area.Width/2,h.Area.Y+h.Area.Height/2));
             if(again!=null){
@@ -238,6 +241,21 @@ public partial class TablePilot {
                 now.Add(tile);
             }
             return Declaration(expected,f,now);
+        }
+        if(f.Waiting&&buttons.Any(h=>CallButton(h.Kind))&&f.Valid&&!reached){
+            if(!buttons.Any(h=>h.Kind==Command.Pass)){Hint="已读到吃碰，等待确认过牌按钮。";return null;}
+            var reply=Suggest(f,Window.Response);
+            if(reply==null)return null;
+            if(lastOffer!=null&&lastOffer.ResponseKey!=""){
+                if(reply.ResponseKey==lastOffer.ResponseKey){
+                    if(lastOffer.Key!=reply.Key||retried||DateTime.UtcNow<retryAfter||
+                       !lastOffer.Area.Contains(reply.Area.X+reply.Area.Width/2,reply.Area.Y+reply.Area.Height/2))return null;
+                    reply.Retry=true;
+                }else if(f.Rivers.Count+f.PastRiver.Length<=lastResponseRiverSize){
+                    Hint="已发送响应，等待牌桌更新。";return null;
+                }
+            }
+            return reply;
         }
         if(beforeCall!=null&&(f.Open==beforeCall.Open||!f.Valid)){
             if(buttons.Count>0&&buttons.All(h=>h.Kind==Command.Pass)){Hint="吃碰组合尚未确认，请手动选择。";return null;}
@@ -292,7 +310,7 @@ public partial class TablePilot {
         // Give the client's win button time to appear before cutting a
         // structurally complete but possibly yaku-less open hand.
         int required=m.Kind==Command.Discard&&f.Valid&&strategy.Shanten(Tiles.Counts(f.Ids),f.Open)<0?5:2;
-        if(recapture&&m.Kind<=Command.Pass&&f.Buttons.Any(h=>h.Kind==m.Kind&&h.Error<58))required=1;
+        if(recapture&&!m.NeedsConfirmation&&m.Kind<=Command.Pass&&f.Buttons.Any(h=>h.Kind==m.Kind&&h.Error<58))required=1;
         return stable>=required&&(m.Key!=lastSent||m.Retry&&(m.Kind==Command.Pair?!pairRetried:!retried));
     }
     static int[] PanelColors(Bitmap b){
@@ -308,6 +326,7 @@ public partial class TablePilot {
         if(m.Retry){if(m.Kind==Command.Pair)pairRetried=true;else retried=true;stable=0;stableKey="";return;}
         lastOffer=null;
         if(f.Valid&&m.Kind<=Command.Pass){
+            lastResponseRiverSize=f.Rivers.Count+f.PastRiver.Length;
             lastOffer=m;offerLayout=string.Join(",",f.Buttons.Select(h=>h.Kind).OrderBy(k=>k));
             retryAfter=DateTime.UtcNow.AddMilliseconds(950);retried=false;missingOfferFrames=0;
         }

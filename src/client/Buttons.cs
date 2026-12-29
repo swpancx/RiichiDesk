@@ -250,7 +250,7 @@ public class ButtonReader {
         foreach(var kind in new[]{Command.Chi,Command.Pon,Command.Kan}){
             if(seen.ContainsKey(kind))continue;
             foreach(var p in patterns.Where(t=>t.Glyph&&t.Kind==kind)){
-                foreach(int offset in new[]{94,188}){
+                foreach(int offset in new[]{94,-94,188,-188,282,-282}){
                     int cx=px-offset-p.Width/2,cy=py-p.Height/2;
                     for(int y=Math.Max(0,cy-8);y<=Math.Min(H-p.Height-6,cy+8);y++)
                     for(int x=Math.Max(0,cx-15);x<=Math.Min(W-p.Width,cx+15);x++){
@@ -272,6 +272,58 @@ public class ButtonReader {
                 }
             }
         }
+    }
+    // A dim menu can lose every white label at once. Look for a coloured
+    // plate with a long horizontal run, then require two independent labels.
+    static int DimPlate(byte[] data){
+        int best=18,row=-1;
+        for(int y=214;y<=299;y+=2){
+            int prev=0,run=0;
+            for(int x=65;x<610;x++){
+                int k=3*(W*y+x),color=PlateColor(data,k);
+                if(color==0||color==4||data[k]+data[k+1]+data[k+2]<90)run=0;
+                else run=color==prev?run+1:1;
+                if(run>best&&run<81){best=run;row=y-8;}
+                prev=color;
+            }
+        }
+        return row;
+    }
+    // A neighbouring label or a plate only narrows the search. Click areas
+    // always come from the current screenshot and a complete template match.
+    void RecoverPromptRow(byte[] image,Rectangle view,Dictionary<Command,Hit> seen){
+        var row=seen.Values.Where(h=>h.Kind==Command.Pass||h.Kind==Command.Chi||
+            h.Kind==Command.Pon||h.Kind==Command.Kan).ToArray();
+        if(seen.Count!=row.Length)return;
+        int y0=row.Length==0?DimPlate(image):(int)row.Average(h=>(h.Area.Top+h.Area.Height/2-view.Y)*H/view.Height);
+        if(y0<188||y0>300)return;
+        var centers=row.Select(h=>(h.Area.Left+h.Area.Width/2-view.X)*W/view.Width).ToArray();
+        int low=Math.Max(0,y0-38),high=Math.Min(H,y0+39);
+        var lit=new byte[image.Length];
+        foreach(int scale in new[]{125,148}){
+            for(int i=3*W*low;i<3*W*high;i++)lit[i]=(byte)Math.Min(255,(image[i]*scale+50)/100);
+            foreach(var p in patterns){
+                if(p.Kind!=Command.Pass&&p.Kind!=Command.Chi&&p.Kind!=Command.Pon&&p.Kind!=Command.Kan&&p.Kind!=Command.Ron)continue;
+                Hit old;
+                if(seen.TryGetValue(p.Kind,out old)&&!old.ContrastRecovered)continue;
+                int limit=p.Glyph?68:61;
+                int top=Math.Max(low,y0-p.Height/2-10),bottom=Math.Min(high-p.Height,y0-p.Height/2+10);
+                for(int x=Math.Max(0,p.Region.Left);x<=Math.Min(W,p.Region.Right)-p.Width;x++){
+                    int center=x+p.Width/2;
+                    if(centers.Length!=0&&(centers.Any(c=>Math.Abs(center-c)<60)||centers.All(c=>Math.Abs(center-c)>326)))continue;
+                    for(int y=top;y<=bottom;y++){
+                        int pos=3*(W*y+x);
+                        if(Error(lit,pos,p.Light)>145&&Error(lit,pos,p.Color)>145)continue;
+                        double error=Score(lit,x,y,p,limit+15);
+                        if(error>limit||seen.TryGetValue(p.Kind,out old)&&error>=old.Error)continue;
+                        seen[p.Kind]=new Hit{Kind=p.Kind,Error=error,ContrastRecovered=true,
+                            Area=new Rectangle(view.X+x*view.Width/W,view.Y+y*view.Height/H,
+                                Math.Max(1,p.Width*view.Width/W),Math.Max(1,p.Height*view.Height/H))};
+                    }
+                }
+            }
+        }
+        if(row.Length==0&&(!seen.ContainsKey(Command.Pass)||seen.Count<2||seen.ContainsKey(Command.Ron)))seen.Clear();
     }
     public List<Hit> Read(Bitmap b){bool possible;return Read(b,out possible);}
     public List<Hit> Read(Bitmap b,out bool possible){return Read(b,out possible,null);}
@@ -315,6 +367,9 @@ public class ButtonReader {
         if(seen.ContainsKey(Command.Resume)&&!HasDialog(data,0))seen.Remove(Command.Resume);
         Hit pass;
         if(seen.TryGetValue(Command.Pass,out pass))RecoverCalls(data,view,pass,seen);
+        if(context!=null&&context.Valid&&context.Waiting&&
+           (!seen.ContainsKey(Command.Pass)||seen.Count==1||HasUnlabelledPlate(data,seen.Values.ToList(),view)))
+            RecoverPromptRow(data,view,seen);
         // Variants from the same source rectangle must agree on its meaning.
         var distinct=new List<Hit>();
         foreach(var hit in seen.Values.OrderBy(h=>h.Error)){

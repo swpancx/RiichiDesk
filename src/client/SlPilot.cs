@@ -11,7 +11,7 @@ public partial class TablePilot {
     internal void ChangePolicy(IPolicy value){
         policy=value;prediction=null;stableKey="";stable=0;
     }
-    void ClearSL(){prediction=null;pendingSLPair=null;passForDiscard="";}
+    void ClearSL(){prediction=null;pendingSLPair=null;passForDiscard="";ClearResponse();}
     internal static string Explain(string reason){
         switch(reason){
             case "model":return "SL 模型未加载";
@@ -19,7 +19,9 @@ public partial class TablePilot {
             case "invalid":return "可见牌数或牌局信息不一致";
             case "vision":return "手牌或副露未读全";
             case "offer":return "未能确认对手打出的牌";
-            case "red_ambiguity":return "赤五组合不唯一";
+            case "offer_conflict":return "多张舍牌同时高亮，等待画面稳定";
+            case "offer_split":return "来牌不清，不同来牌的 SL 选择不一致";
+            case "no_call":return "来牌和可用吃碰按钮不匹配";
             case "multiple_kan":return "存在多种杠法";
             case "last_call":return "未能确认最新副露";
             case "complete":return "等待确认和牌";
@@ -32,9 +34,9 @@ public partial class TablePilot {
     Move Hold(string reason){
         prediction=Prediction.Skip(reason);Hint=Explain(reason)+"，请手动确认。";return null;
     }
-    Move Suggest(Frame f,Window window,int index=-1){
+    internal Move Suggest(Frame f,Window window,int index=-1){
         if(won||declared||discardLocked&&!f.Waiting||f.Replay)return null;
-        prediction=Decide.Run(policy,strategy,f,window,index);
+        prediction=window==Window.Response?ReadResponse(f):Decide.Run(policy,strategy,f,window,index);
         if(prediction.head=="skip")return Hold(prediction.reason);
         int best=prediction.rank[0];
         if(prediction.head=="A"){
@@ -43,11 +45,15 @@ public partial class TablePilot {
             var matches=f.Buttons.Where(h=>h.Kind==command).ToList();
             if(matches.Count!=1)return Hold("ui");
             var move=Button(matches[0],f);
+            move.ResponseKey=prediction.offerKey;
+            move.NeedsConfirmation=window==Window.Response&&
+                (!f.Rivers.Any(t=>t.Seat!=0&&t.Highlighted)||f.Buttons.Any(h=>h.ContrastRecovered));
             if(command==Command.Chi||command==Command.Pon){
                 var selected=prediction.candidates.Single(c=>c[0]==best);
                 move.SLPair=new[]{selected[2],selected[3]};
                 Hint="SL 建议"+Hit.Name(command)+"，使用"+Tiles.Name(selected[2])+"、"+Tiles.Name(selected[3]);
             }else Hint="SL 建议"+Hit.Name(command);
+            if(prediction.evidence!="")Hint+=" · "+prediction.evidence;
             move.SLPass=command==Command.Pass&&!f.Waiting;
             return move;
         }

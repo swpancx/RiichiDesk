@@ -11,7 +11,7 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion(RiichiDesk.Release.Display)]
 
 namespace RiichiDesk {
-internal static class Release { public const string Version="2.1.0.0", Display="2.1"; }
+internal static class Release { public const string Version="2.1.0.1", Display="2.1"; }
 sealed class TableHint : Form {
     public TableHint(){
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
@@ -169,6 +169,7 @@ public partial class Desk : Form {
         var b=new Button();StyleButton(b,t,x,y,w,accent);b.Click+=delegate{click();};
     }
     void Stop(string message){
+        modelChoice.Enabled=true;
         interrupted=false;
         tip.Hide();running=false;binding=false;automatic=false;timer.Stop();target=lastOffered=IntPtr.Zero;scenes.Reset();rivers.Reset();vision.ClearBoardCache();
         if(hotkey){Desktop.UnregisterHotKey(Handle,1);hotkey=false;}
@@ -307,7 +308,7 @@ public partial class Desk : Form {
         switchOnly=onlyWin;
         if(click&&!hotkey){status.Text="F8 已被占用。请释放该快捷键，再开启自动操作。";return;}
         resetKey=Desktop.RegisterHotKey(Handle,2,0x4000,118);
-        running=true;automatic=click;binding=true;pilot.Reset();lastKey=recentOffer="";simulate.Enabled=pick.Enabled=false;
+        running=true;automatic=click;binding=true;pilot.Reset();lastKey=recentOffer="";simulate.Enabled=pick.Enabled=modelChoice.Enabled=false;
         nextSearch=DateTime.MinValue;timer.Interval=200;status.Text="正在查找雀魂窗口…";timer.Start();
     }
     bool BindGame(){

@@ -4,7 +4,7 @@ using System.Diagnostics;
 
 namespace RiichiDesk.SL {
 public sealed class Prediction {
-    public string head="skip", reason="";
+    public string head="skip", reason="", offerKey="", evidence="";
     public int[] rank=new int[0];
     public double[] probability=new double[0];
     public int[][] candidates=new int[0][];
@@ -54,7 +54,10 @@ public static class Decide {
             var decision=new Decision(window,index,true);
             var m=LegalMask.Build(f,decision,strategy);
             if(m.Head=="skip")return Prediction.Skip(m.Reason);
-            if(m.Candidates.GroupBy(c=>c[0]).Any(g=>g.Count()>1))return Prediction.Skip("red_ambiguity");
+            // SL encodes chi direction and pon, not the colour of the physical five.
+            // Keep the red in the meld when a single action has both variants.
+            var physical=m.Candidates.GroupBy(c=>c[0]).Select(group=>group
+                .OrderByDescending(c=>c.Skip(2).Count(t=>t>=34)).First()).ToArray();
             if(window==Window.Response && f.Buttons.Any(h=>
                 h.Kind==Command.Chi && !(m.A[1]||m.A[2]||m.A[3]) ||
                 h.Kind==Command.Pon && !m.A[4] || h.Kind==Command.Kan && !m.A[5]))
@@ -68,7 +71,7 @@ public static class Decide {
             var weights=rank.Select(i=>Math.Exp((double)logits[i]-logits[rank[0]])).ToArray();
             var sum=weights.Sum();
             return new Prediction{head=m.Head,rank=rank,probability=weights.Select(v=>v/sum).ToArray(),
-                candidates=m.Candidates.ToArray(),ms=sw.Elapsed.TotalMilliseconds};
+                candidates=physical,ms=sw.Elapsed.TotalMilliseconds};
         } catch(ArgumentException){return Prediction.Skip("invalid");}
           catch(Exception){return Prediction.Skip("inference");}
     }
