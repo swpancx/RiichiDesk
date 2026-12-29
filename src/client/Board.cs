@@ -333,6 +333,8 @@ public partial class Vision {
                 if(sideways&&surface.Shade==1&&(tile.Accepted||tile.Error<.28)&&
                    (side?ratio<1.34:ratio>1.55))declarations[seat]=true;
                 var place=new Point((box.Left+box.Width/2-view.Left)*10000/w,(box.Top+box.Height/2-view.Top)*10000/view.Height);
+                if(!tile.Accepted&&seat==2&&tile.Id==23&&tile.Error<.26&&tile.Margin>.065&&
+                    BambooGrid(p,surface,rot,false))tile=new HandTile{Id=23,Error=.16,Margin=.05};
                 if(!tile.Accepted&&tile.Id==11&&tile.Error<.25&&tile.Margin>.08&&
                    ThreeCircles(p,surface,rot))tile=new HandTile{Id=11,Error=.15,Margin=.08};
                 if(side&&!sideways&&!tile.Accepted&&tile.Id==2&&tile.Error<.12&&
@@ -356,17 +358,49 @@ public partial class Vision {
         return result;
     }
     static bool OutlinedOffer(Pixels p,Rectangle box){
-        int both=0,span=Math.Max(2,box.Width/9);
+        int both=0,left=0,span=Math.Max(2,box.Width/9);
         for(int row=1;row<=9;row++){
             int found=0,y=box.Top+row*box.Height/10;
             for(int side=0;side<2;side++)for(int d=-span;d<=span;d++){
                 int x=(side==0?box.Left:box.Right)+d,i=y*p.Stride+3*x;
                 int r=p.Data[i+2],g=p.Data[i+1],b=p.Data[i];
-                if(r>=205&&g>=175&&r>=g-15&&g-b>=105){found++;break;}
+                if(r>=205&&g>=175&&r>=g-15&&g-b>=105){found++;if(side==0)left++;break;}
             }
             if(found==2)both++;
         }
-        return both>=7;
+        if(both>=7)return true;
+        // Adjacent river tiles may hide the right edge. Require continuous
+        // gold across both the top of the face and the bottom of the base.
+        if(left<8)return false;
+        for(int side=0;side<2;side++){
+            bool edge=false;
+            for(int dy=0;dy<=(side==0?span:box.Width/2);dy++){
+                int y=side==0?box.Top-dy:box.Bottom+dy,lit=0;
+                for(int col=2;col<=8;col++){
+                    int i=y*p.Stride+3*(box.Left+col*box.Width/10);
+                    if(i>=0&&i+2<p.Data.Length&&p.Data[i+2]>=215&&p.Data[i+1]>=185&&p.Data[i+1]-p.Data[i]>=110)lit++;
+                }
+                if(lit>=6){edge=true;break;}
+            }
+            if(!edge)return false;
+        }
+        return true;
+    }
+    // Independently check ink positions on a foreshortened 6s or 5s.
+    static bool BambooGrid(Pixels p,Surface face,RotateFlipType rot,bool five){
+        using(var b=FlatFace(p,face,rot)){
+            int[] green=new int[6];int red=0,stray=0;
+            for(int y=0;y<32;y++)for(int x=0;x<30;x++){
+                var c=b.GetPixel(x*b.Width/30,y*b.Height/32);
+                int col=x/10;
+                if(c.G-c.R>32&&c.G-c.B>18)green[col+3*(y/16)]++;
+                if(c.R-c.G>65&&c.R-c.B>50){
+                    if(col==1&&y>=6&&y<26)red++;else stray++;
+                }
+            }
+            if(stray>4||green[0]<10||green[2]<10||green[3]<10||green[5]<10)return false;
+            return five?red>=14&&green[1]+green[4]<10:red==0&&green[1]>=10&&green[4]>=10;
+        }
     }
     // A projected far-row 3p can be cropped vertically. Require three
     // separated diagonal clusters and the red centre before accepting it.
@@ -688,6 +722,33 @@ public partial class Vision {
         if(tiles.Count==3&&tiles.All(t=>!t.Back)){
             var side=tiles.Single(t=>CrosswiseInSet(t,tiles,seat));
             var turned=SurfaceTile(p,side,(RotateFlipType)(((int)upright+1)%4),true);
+            if(turned.Accepted&&turned.Id==3&&seat!=2){
+                // For 3m+4m, legal partners are 2m, 5m or red 5m.
+                // A skewed 伍 can resemble 六. Verify 三 separately and
+                // require a tall continuous dark stroke, impossible for 二.
+                foreach(var three in tiles.Where(t=>t!=side)){
+                    var a=SurfaceTile(p,three,upright,true);
+                    if(a.Id!=2||a.Error>=.12||a.Margin<.01||!ThreeBars(p,three,upright))continue;
+                    var five=tiles.Single(t=>t!=side&&t!=three);
+                    var b=SurfaceTile(p,five,upright,true);
+                    if(b.Accepted||b.Id>=9||b.Scores[4]>.24)continue;
+                    using(var glyph=FlatFace(p,five,upright)){
+                        int tall=0,red=0;
+                        for(int x=glyph.Width/6;x<5*glyph.Width/6;x++){
+                            int run=0,longest=0;
+                            for(int y=0;y<glyph.Height/2;y++){
+                                var c=glyph.GetPixel(x,y);
+                                if(c.R-c.G>60&&y<glyph.Height*.4)red++;
+                                run=Math.Max(c.R,Math.Max(c.G,c.B))<118?run+1:0;
+                                longest=Math.Max(longest,run);
+                            }
+                            if(longest>=glyph.Height*.16)tall++;
+                        }
+                        if(tall>=3&&red==0)return new TileGroup{Seat=seat,Called=3,
+                            Ids=tiles.Select(t=>t==three?2:t==side?3:4).ToArray(),Left=Along(tiles[0],false)};
+                    }
+                }
+            }
             if(turned.Accepted&&turned.Id>=27&&turned.Id<=33&&turned.Id!=31&&turned.Margin>.12&&
                tiles.Where(t=>t!=side).All(t=>new[]{upright,(RotateFlipType)(((int)upright+2)%4)}
                    .Select(rot=>SurfaceTile(p,t,rot,true)).Any(h=>h.Id==turned.Id&&h.Error<.35&&h.Margin>.015)))
@@ -703,6 +764,8 @@ public partial class Vision {
                 var rest=tiles.Where(t=>t!=s).Select(t=>SurfaceTile(p,t,
                     CrosswiseInSet(t,tiles,seat)?(RotateFlipType)(((int)upright+1)%4):upright,true)).ToArray();
                 int id=UniqueChiTile(value,rest[0],rest[1]);
+                if(id<0&&rest.All(t=>t.Accepted&&t.Id>=19&&t.Id<=25)&&
+                   LegalGroup(new[]{rest[0].Id,rest[1].Id,22})&&BambooGrid(p,s,angle,true))id=22;
                 if(id>=0){ids.Add(id);continue;}
             }
             if(cross&&!value.Accepted&&tiles.Count==3&&tiles.All(t=>!t.Back)){

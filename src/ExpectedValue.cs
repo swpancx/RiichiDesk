@@ -1,8 +1,9 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
 namespace RiichiDesk {
+[Flags] public enum WinEvent { None=0, DoubleRiichi=1, Ippatsu=2, LastTile=4, RobbedKan=8, Replacement=16 }
 public partial class Strategy {
     struct Return {
         public double Chance,Points;
@@ -23,16 +24,21 @@ public partial class Strategy {
     // Find valid meld decompositions so e.g. three identical tiles used by
     // sequences aren't scored as a triplet. Choose the highest supported value.
     static void ScoreSets(int[] c,int[] seq,int sets,int concealedTriplets,int fu,int pair,int last,int waitFu,
-                          int baseHan,int bonus,bool closed,bool tsumo,Frame f,int outsideHan,int triplets,ref int best){
+                          int baseHan,int bonus,bool closed,bool tsumo,Frame f,int outsideHan,int triplets,int limits,ref int best){
         int i=Array.FindIndex(c,n=>n>0);
         if(i<0){
             if(waitFu<0)return; // the winning tile must belong to one concealed group or the pair
+            if(concealedTriplets==4)limits+=pair==last?2:1;
+            if(limits>0){best=Math.Max(best,limits*Payment(13,0,tsumo,f.SeatWind==27));return;}
             int han=baseHan+(sets==4?2:0)+(concealedTriplets>=3?2:0);
             if((triplets&(triplets>>9)&(triplets>>18))!=0)han+=2;
             if(sets<4)han+=outsideHan;
             for(int k=0;k<7;k++)if(seq[k]>0&&seq[9+k]>0&&seq[18+k]>0){han+=closed?2:1;break;}
             for(int k=0;k<27;k+=9)if(seq[k]>0&&seq[k+3]>0&&seq[k+6]>0){han+=closed?2:1;break;}
-            if(closed&&seq.Any(n=>n>=2))han++;
+            if(closed&&sets<=2){
+                int pairs=0;for(int k=0;k<27;k++)pairs+=seq[k]/2;
+                han+=pairs==2?3:pairs;
+            }
             bool pinfu=closed&&sets==0&&(pair<27||f.SeatWind>=27&&f.RoundWind>=27&&f.HonorHan(pair)==0)&&waitFu==0;
             if(pinfu)han++;
             int rounded=pinfu?(tsumo?20:30):Math.Max(30,10*((fu+waitFu+(tsumo?2:closed?10:0)+2*f.HonorHan(pair)+9)/10));
@@ -43,31 +49,64 @@ public partial class Strategy {
             c[i]-=3;
             int withTriplet=i<27?triplets|(1<<i):triplets;
             int tripletFu=Outside(i)?4:2,han=baseHan+f.HonorHan(i),outside=Outside(i)?outsideHan:0;
-            ScoreSets(c,seq,sets+1,concealedTriplets+1,fu+2*tripletFu,pair,last,waitFu,han,bonus,closed,tsumo,f,outside,withTriplet,ref best);
+            ScoreSets(c,seq,sets+1,concealedTriplets+1,fu+2*tripletFu,pair,last,waitFu,han,bonus,closed,tsumo,f,outside,withTriplet,limits,ref best);
             if(i==last&&waitFu<0)
-                ScoreSets(c,seq,sets+1,concealedTriplets+(tsumo?1:0),fu+tripletFu*(tsumo?2:1),pair,last,0,han,bonus,closed,tsumo,f,outside,withTriplet,ref best);
+                ScoreSets(c,seq,sets+1,concealedTriplets+(tsumo?1:0),fu+tripletFu*(tsumo?2:1),pair,last,0,han,bonus,closed,tsumo,f,outside,withTriplet,limits,ref best);
             c[i]+=3;
         }
         if(i<27&&i%9<=6&&c[i+1]>0&&c[i+2]>0){
             c[i]--;c[i+1]--;c[i+2]--;seq[i]++;
             int outside=i%9==0||i%9==6?outsideHan:0;
-            ScoreSets(c,seq,sets,concealedTriplets,fu,pair,last,waitFu,baseHan,bonus,closed,tsumo,f,outside,triplets,ref best);
+            ScoreSets(c,seq,sets,concealedTriplets,fu,pair,last,waitFu,baseHan,bonus,closed,tsumo,f,outside,triplets,limits,ref best);
             if(waitFu<0&&last>=i&&last<=i+2){
                 bool narrow=last==i+1||i%9==0&&last==i+2||i%9==6&&last==i;
-                ScoreSets(c,seq,sets,concealedTriplets,fu,pair,last,narrow?2:0,baseHan,bonus,closed,tsumo,f,outside,triplets,ref best);
+                ScoreSets(c,seq,sets,concealedTriplets,fu,pair,last,narrow?2:0,baseHan,bonus,closed,tsumo,f,outside,triplets,limits,ref best);
             }
             c[i]++;c[i+1]++;c[i+2]++;seq[i]--;
         }
     }
-    static int WinValue(Frame f,int[] c,int last,int red,bool tsumo,bool replacement=false,bool riichi=true){
+    // Complete hand, winning tile last. Event flags require an observed event;
+    // ordinary wait forecasts must not assume last tile, ippatsu or chankan.
+    public int WinningPoints(Frame f,bool tsumo,WinEvent events=WinEvent.None){
+        if(!f.Valid||f.Waiting||f.Groups.Count!=f.Open)return 0;
+        bool replacement=(events&WinEvent.Replacement)!=0,rob=(events&WinEvent.RobbedKan)!=0;
+        if(replacement&&(!tsumo||!f.Groups.Any(g=>g.Ids.Length==4))||rob&&tsumo||
+           (replacement||rob)&&(events&WinEvent.LastTile)!=0)return 0;
+        int extras=rob||(events&WinEvent.LastTile)!=0?1:0;
+        if(f.Closed&&f.Riichi[0]){
+            if((events&WinEvent.DoubleRiichi)!=0)extras++;
+            if(!replacement&&(events&WinEvent.Ippatsu)!=0)extras++;
+        }
+        return WinValue(f,Tiles.Counts(f.Ids),Tiles.Base(f.Ids.Last()),f.Ids.Concat(f.Meld).Count(t=>t>=34),
+                        tsumo,replacement,f.Riichi[0],extras);
+    }
+    static int WinValue(Frame f,int[] c,int last,int red,bool tsumo,bool replacement=false,bool riichi=true,int extras=0){
         int[] all=(int[])c.Clone();
         foreach(int id in f.Meld)all[Tiles.Base(id)]++;
         bool closed=f.Closed;
-        if(closed&&Ends.All(i=>c[i]>0)&&Ends.Sum(i=>c[i])==14)return Payment(13,30,tsumo,f.SeatWind==27);
-        int yaku=(replacement?1:0)+(closed&&tsumo?1:0)+(closed&&riichi?1:0)+SuitHan(all,closed)+(Enumerable.Range(0,34).All(i=>all[i]==0||!Outside(i))?1:0);
-        int bonus=red;
-        for(int i=0;i<34;i++)if(all[i]>0)bonus+=all[i]*f.Bonus(i);
-        int best=closed&&c.Count(n=>n==2)==7?Payment(yaku+2+bonus,25,tsumo,f.SeatWind==27):0;
+        int unit=Payment(13,0,tsumo,f.SeatWind==27);
+        if(f.Open==0&&Ends.All(i=>c[i]>0)&&Ends.Sum(i=>c[i])==14)return unit*(c[last]==2?2:1);
+        int suit=SuitHan(all,closed),bonus=red,winds=0,dragons=0,pairs=0;
+        bool windPair=false,dragonPair=false,green=true,number=false,honor=false,terminal=false,middle=false;
+        for(int i=0;i<34;i++)if(all[i]>0){
+            bonus+=all[i]*f.Bonus(i);
+            if(all[i]==2)pairs++;
+            if(i>=27){
+                honor=true;
+                if(i>=31){if(all[i]>=3)dragons++;else if(all[i]==2)dragonPair=true;}
+                else {if(all[i]>=3)winds++;else if(all[i]==2)windPair=true;}
+            }else{number=true;if(Outside(i))terminal=true;else middle=true;}
+            if(i!=19&&i!=20&&i!=21&&i!=23&&i!=25&&i!=32)green=false;
+        }
+        int limits=(!number||!middle&&!honor||green?1:0)+(dragons==3?1:0)+(winds==4?2:winds==3&&windPair?1:0);
+        if(suit==6&&f.Open==0){
+            int start=last/9*9;bool gates=true;
+            for(int k=start;k<start+9;k++)if(c[k]<(Outside(k)?3:1))gates=false;
+            if(gates)limits+=c[last]>(Outside(last)?3:1)?2:1;
+        }
+        int yaku=extras+(replacement?1:0)+(closed&&tsumo?1:0)+(closed&&riichi?1:0)+suit+
+            (!terminal&&!honor?1:!middle?2:0)+(dragons==2&&dragonPair?2:0);
+        int best=f.Open==0&&pairs==7?(limits>0?unit*limits:Payment(yaku+2+bonus,25,tsumo,f.SeatWind==27)):0;
         int sets=0,concealed=0,fu=20,triplets=0;var seq=new int[27];
         foreach(var group in f.Groups){
             int id=Tiles.Base(group.Ids[0]);
@@ -76,7 +115,9 @@ public partial class Strategy {
             if(group.Called<0)concealed++;
             fu+=(Outside(id)?4:2)*(group.Ids.Length==4?4:1)*(group.Called<0?2:1);
         }
-        if(f.Groups.Count(g=>g.Ids.Length==4)>=3)yaku+=2;
+        int kans=f.Groups.Count(g=>g.Ids.Length==4);
+        if(kans==4)limits++;
+        if(kans==3)yaku+=2;
         int outsideHan=0;
         if(f.Groups.All(g=>g.Ids.Any(id=>Outside(Tiles.Base(id)))))
             outsideHan=(all.Skip(27).Any(n=>n>0)?1:2)+(closed?1:0);
@@ -84,8 +125,8 @@ public partial class Strategy {
             c[i]-=2;
             // The yaku gate is checked independently before adding bonus han.
             int outside=Outside(i)?outsideHan:0;
-            ScoreSets(c,seq,sets,concealed,fu,i,last,-1,yaku,bonus,closed,tsumo,f,outside,triplets,ref best);
-            if(i==last)ScoreSets(c,seq,sets,concealed,fu,i,last,2,yaku,bonus,closed,tsumo,f,outside,triplets,ref best);
+            ScoreSets(c,seq,sets,concealed,fu,i,last,-1,yaku,bonus,closed,tsumo,f,outside,triplets,limits,ref best);
+            if(i==last)ScoreSets(c,seq,sets,concealed,fu,i,last,2,yaku,bonus,closed,tsumo,f,outside,triplets,limits,ref best);
             c[i]+=2;
         }
         return best;

@@ -233,7 +233,7 @@ public partial class Strategy {
             int id=Tiles.Base(tile);c[id]--;var a=OrphanProgress(c,known);
             bool added=river.Add(id);ClassifyWaits(f,c,known,a,river);if(added)river.Remove(id);
             a.WinChance=OrphanDrawChance(c,known,f.EstimatedWall/4);
-            a.WinPoints=Payment(13,30,true,f.SeatWind==27);a.Expected=a.WinPoints*a.WinChance;
+            a.WinPoints=Payment(13,30,true,f.SeatWind==27)*(Ends.All(t=>c[t]==1)?2:1);a.Expected=a.WinPoints*a.WinChance;
             a.Index=Array.IndexOf(f.Ids,tile);a.Tile=tile;cuts.Add(a);c[id]++;
         }
         AssessDiscards(f,cuts);
@@ -353,7 +353,81 @@ public partial class Strategy {
         if(!unthreatened&&!threat&&f.Open==0&&f.EstimatedWall>16&&f.EstimatedWall<=40&&
            f.OpponentGroups.Where(g=>g.Called>=0).Select(g=>g.Seat).Distinct().Count()>=2)
             CompareOpenRisks(f,ranked);
+        if(!threat&&f.EstimatedWall>=24&&ranked[0].Distance>0)
+            CompareRoutes(f,ranked);
+        if(!f.Closed&&f.NearDraw&&f.EstimatedWall>=4&&ranked[0].Distance==0&&
+           ranked[0].RonDraws.Count==0&&ranked[0].ExpectedLoss>0){
+            var locked=ranked[0];
+            var exit=ranked.FirstOrDefault(a=>a.ExpectedLoss==0&&a.Distance==1&&a.Outs>=16&&
+                a.Adjusted>0&&locked.Adjusted-a.Adjusted<=.15*locked.ExpectedLoss);
+            Promote(ranked,exit,"末巡没有可荣和的进张，先切风险较低的牌，保留回听机会");
+        }
         return ranked;
+    }
+    // Break close model ties using retained blocks. Never spend a red/dora,
+    // lose shanten or push a large extra risk for this positional preference.
+    static void CompareRoutes(Frame f,List<Choice> cuts){
+        var first=cuts[0];
+        if(first.Adjusted<0)return;
+        var c=Tiles.Counts(f.Ids);var known=f.Known;int id=Tiles.Base(first.Tile);
+        var spare=cuts.Where(a=>a.Tile<27&&c[a.Tile]==1&&a.Distance==first.Distance&&
+            !a.BreaksAnchor&&f.Bonus(a.Tile)==0&&a.ExpectedLoss<=first.ExpectedLoss+15&&
+            a.Adjusted>=first.Adjusted*.88-1).ToList();
+        if(spare.Count==0)return;
+        var counts=new int[3];
+        foreach(int t in f.Ids.Concat(f.Meld).Select(Tiles.Base))if(t<27)counts[t/9]++;
+        int main=Array.IndexOf(counts,counts.Max());
+        int honors=c.Skip(27).Sum();
+        bool anchor=Enumerable.Range(27,7).Any(t=>c[t]>=2&&known[t]<4&&f.HonorHan(t)>0);
+        if(f.EstimatedWall>=36&&counts[main]>=7&&counts.Sum()-counts[main]<=3&&anchor&&
+           f.Meld.All(t=>Tiles.Base(t)>=27||Tiles.Base(t)/9==main)){
+            var outside=spare.Where(a=>a.Tile/9!=main&&a.Outs>=.89*first.Outs);
+            var best=outside.OrderBy(a=>ShapeLost(a.Tile,c,known))
+                .ThenBy(a=>counts[a.Tile/9]).ThenBy(a=>f.Closed?-Math.Abs(a.Tile%9-4):Math.Abs(a.Tile%9-4)).FirstOrDefault();
+            if(best!=null){Promote(cuts,best,"主花色集中且有活役牌对子，先清杂色，保留混一色");return;}
+        }
+        if(f.Open!=0)return;
+        int pairs=c.Count(n=>n>=2);
+        if(f.EstimatedWall>=36&&first.Distance>=2&&
+            (honors>=4&&first.Distance>=4||honors>=2&&counts[main]>=6&&pairs>=2||
+             pairs>=4&&!anchor&&f.Ids.Any(t=>t>=34))){
+            var edge=spare.Where(a=>Math.Abs(4-a.Tile%9)>=3&&ShapeLost(a.Tile,c,known)==0&&
+                (a.Outs+1>=first.Outs*.90||first.Distance>=5))
+                .OrderByDescending(a=>Math.Abs(4-a.Tile%9)).ThenBy(a=>counts[main]>=6&&a.Tile/9==main)
+                .ThenBy(a=>SpareTilePotential(f,a.Tile,c,known))
+                .ThenByDescending(a=>a.Adjusted).FirstOrDefault();
+            if(edge!=null){Promote(cuts,edge,"先切缺少连接的边缘数牌，兼顾字牌成对和普通手");return;}
+        }
+        if(anchor&&pairs>=3&&f.Ids.Sum(t=>f.Bonus(t))>=2&&f.EstimatedWall>=32){
+            // A tile two ranks from a pair or a two-sided block often
+            // competes for the same draw. Keep the independent two-sided block.
+            var redundant=spare.Where(a=>a.Outs+1>=first.Outs&&a.Adjusted>=.92*first.Adjusted&&
+                !Neighbours(a.Tile,c,1)&&new[]{-1,1}.Any(dir=>{
+                    int mate=a.Tile+2*dir,other=mate+dir;
+                    return mate>=0&&mate/9==a.Tile/9&&c[mate]>0&&
+                        (c[mate]>=2||other>=0&&other/9==mate/9&&c[other]>0);
+                })).OrderByDescending(a=>a.Outs).FirstOrDefault();
+            if(id<27&&Neighbours(id,c,1)&&redundant!=null){
+                Promote(cuts,redundant,"保留独立的顺子和两面，先切与对子或搭子重复进张的牌");return;
+            }
+            if(id>=27&&f.HonorHan(id)>0&&known[id]<=2){
+                var edge=spare.FirstOrDefault(a=>Outside(a.Tile)&&a.Outs>first.Outs&&a.Adjusted>=first.Adjusted);
+                Promote(cuts,edge,"役牌可碰且宝牌多，保留活役牌，拆窄边张");
+            }
+        }
+        if(id<27&&Outside(id)&&c[id]==1&&first.Distance>=2&&f.EstimatedWall<40&&
+           f.OpponentGroups.Any(g=>g.Ids.Length==4)){
+            // Both end tiles already passed against the exposed hand.
+            // Save the terminal as an exit against the other two players.
+            int inner=id+(id%9==0?1:-1);
+            var next=spare.FirstOrDefault(a=>a.Tile==inner&&a.Outs==first.Outs&&a.ExpectedLoss==0&&
+                first.ExpectedLoss==0&&a.Expected>=first.Expected*.90&&
+                f.OpponentGroups.All(g=>new[]{id,inner}.All(t=>f.Rivers.Any(r=>r.Seat==g.Seat&&r.Id==t))));
+            Promote(cuts,next,"两张都是副露家的现物，先放内侧，保留幺九牌");
+        }
+    }
+    static bool Neighbours(int id,int[] c,int step){
+        return id%9>=step&&c[id-step]>0||id%9+step<9&&c[id+step]>0;
     }
     // Two open hands may both advance before the next turn. For a cheap
     // hand, account for the second tile we may need to discard as well.
@@ -805,6 +879,11 @@ public partial class Strategy {
                 ready=(groups.Length==1?.15:.25)*Math.Min(1,(44-f.EstimatedWall)/24.0);
             }
             if(ready==0)continue;
+            // With two exposed sets, a valued kan and visible dora, a
+            // constant mid-game prior understates late push risk.
+            if(!f.Riichi[seat]&&groups.Length==2&&shownBonus>0&&groups.Any(g=>g.Ids.Length==4&&
+                (Tiles.Base(g.Ids[0])>=31||Tiles.Base(g.Ids[0])==f.RoundWind))&&f.NearDraw)
+                ready=Math.Max(ready,.4+.4*(16-f.EstimatedWall)/16.0);
             bool triplets=groups.Length==3&&groups.All(g=>g.Ids.Select(Tiles.Base).Distinct().Count()==1);
             var river=new bool[34];
             for(int tile=0;tile<34;tile++)river[tile]=(f.PassedAfterRiichi[seat]&(1UL<<tile))!=0;

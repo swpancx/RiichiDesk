@@ -9,6 +9,7 @@ public class CallLine {
     public int FirstCut=-1;
     public double Expected;
     public bool UnclearYaku;
+    public bool WeakChi;
     public bool Matches(int a,int b){return (A==a&&B==b)||(A==b&&B==a);}
 }
 public class Move {
@@ -231,6 +232,8 @@ public class TablePilot {
                 }
                 else{
                     int afterTurns=f.NearDraw?Math.Min(turns,f.EstimatedWall/4):turns;
+                    if(kind==Command.Chi&&!f.NearDraw&&f.EstimatedWall<=32)
+                        afterTurns=Math.Max(0,turns-1);
                     var cuts=strategy.Rank(after,afterTurns).Where(a=>!group.Forbids(a.Tile)).ToList();
                     var best=cuts.FirstOrDefault();
                     if(best==null){line.Value=0;continue;}
@@ -246,7 +249,24 @@ public class TablePilot {
                 }
                 bool drawRoute=kind!=Command.Kan&&after.NearDraw&&line.Distance<start&&(line.Distance==0||line.Distance==1&&line.Outs>0&&after.EstimatedWall>=4);
                 line.UnclearYaku=!drawRoute&&!CallHasRoute(after,retained,visible,line.Distance,beforeYaku,f.Closed,firstCut);
-                line.Value=line.Expected>pass&&!line.UnclearYaku?1:0;
+                if(kind==Command.Chi&&line.Distance>0&&!drawRoute&&f.EstimatedWall<=32&&
+                   f.OpponentGroups.GroupBy(g=>g.Seat).Any(g=>g.Count()>=2&&g.Any(t=>t.Ids.Length==4||t.Ids.Any(id=>f.Bonus(id)>0)))){
+                    // Don't open a cheap distant hand for no gain. When
+                    // reusing a completed sequence, check the remaining
+                    // two-sided block for self-discarded winning tiles.
+                    line.WeakChi=f.Closed&&line.Distance>=start&&firstCut.WinPoints<3900;
+                    int lo=Math.Min(Tiles.Base(line.A),Tiles.Base(line.B));
+                    int hi=Math.Max(Tiles.Base(line.A),Tiles.Base(line.B));
+                    if(hi==lo+1&&firstCut.ExpectedLoss>0&&firstCut.WinPoints<5200){
+                        int other=incoming<lo?hi+1:lo-1;
+                        int end=Math.Min(other,incoming<lo?hi:lo);
+                        if(other>=0&&other/9==lo/9&&end%9>=1&&end%9<=6&&
+                           retained[end]>0&&retained[end+1]>0&&
+                           f.Rivers.Concat(f.EarlierDiscards).Any(t=>t.Seat==0&&(Tiles.Base(t.Id)==end-1||Tiles.Base(t.Id)==end+2)))
+                            line.WeakChi=true;
+                    }
+                }
+                line.Value=line.Expected>pass&&!line.UnclearYaku&&!line.WeakChi?1:0;
             }
         }
         if(callCache.Count>=12)callCache.Clear();callCache[key]=options;return options;
@@ -511,6 +531,7 @@ public class TablePilot {
             if(f.Waiting&&!reached&&f.Open<4)foreach(var kind in new[]{Command.Pon,Command.Chi,Command.Kan}){
                 var hit=buttons.FirstOrDefault(h=>h.Kind==kind);if(hit==null)continue;
                 var options=Calls(f,kind,incoming);
+                if(options.Any(l=>l.WeakChi))Hint="建议跳过。对手副露有打点，吃牌未提速或留下振听风险。";
                 if(options.Count>0&&options.All(l=>l.UnclearYaku))unclearYaku=true;
                 // The button does not identify the offered tile. Commit only
                 // when every plausible incoming value has a useful legal call.
@@ -519,7 +540,7 @@ public class TablePilot {
                     if(best>value){value=best;call=hit;}
                 }
             }
-            if(call!=null)return Button(call,f);
+            if(call!=null){Hint="";return Button(call,f);}
             if(f.PossiblePrompt&&!(canConfirmCall&&CanRuleOutOtherCalls(f,incoming))){
                 Hint="还有选项待确认，请手动选择。";return null;}
             if(pass==null){Hint="已读到鸣牌，建议跳过。请确认跳过按钮。";return null;}
