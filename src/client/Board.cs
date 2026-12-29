@@ -428,7 +428,7 @@ public partial class Vision {
         var seen=new bool[4];
         for(int seat=0;seat<4;seat++){
             bool vertical=(seat%2==1);
-            if(vertical&&(DecoratedSideDeposit(view,pixels,seat)||PurpleDeposit(view,pixels,seat)))seen[seat]=true;
+            if(vertical&&(DecoratedSideDeposit(view,pixels,seat)||PurpleDeposit(view,pixels,seat)||GreenDeposit(view,pixels,seat)))seen[seat]=true;
             if(seat==2&&ThinWhiteDeposit(view,pixels))seen[seat]=true;
             for(int dx=-1;dx<=1&&!seen[seat];dx++)for(int dy=-1;dy<=1&&!seen[seat];dy++){
                 int body=0,edge=0,start=0,end=0;
@@ -443,6 +443,23 @@ public partial class Vision {
             }
         }
         return seen;
+    }
+    static bool GreenDeposit(Rectangle v,Pixels p,int seat){
+        // The green top and narrow white base share the deposit lane.
+        double lane=seat==1?.428:.572;
+        for(int shift=-3;shift<=3;shift++){
+            int green=0,white=0,edges=0;
+            int x=v.Left+(int)(v.Width*(lane+shift*.0015));
+            for(int i=0;i<14;i++){
+                int y=v.Top+(int)(v.Height*(.358+.006*i)),k=y*p.Stride+3*x;
+                int r=p.Data[k+2],g=p.Data[k+1],b=p.Data[k];
+                if(i<7&&g>125&&g>r+55&&g>b+55)green++;
+                if(i>=8&&Math.Min(r,Math.Min(g,b))>190&&Math.Max(r,Math.Max(g,b))-Math.Min(r,Math.Min(g,b))<48)white++;
+                if(!StickWhite(p,x-v.Width/96,y)&&!StickWhite(p,x+v.Width/96,y))edges++;
+            }
+            if(green>=5&&white>=4&&edges>=11)return true;
+        }
+        return false;
     }
     static bool ThinWhiteDeposit(Rectangle v,Pixels p){
         // Far stick: the red pip between two long white arms distinguishes
@@ -709,6 +726,8 @@ public partial class Vision {
     static bool CrosswiseInSet(Surface s,List<Surface> tiles,int seat){
         if(seat==2){
             double aspect=(double)s.Box.Width/s.Box.Height;
+            if(tiles.Count==4&&tiles[0].Back&&tiles[3].Back)
+                return s.Box.Width>1.22*Math.Max(tiles[0].Box.Width,tiles[3].Box.Width);
             double narrowest=tiles.Select(t=>(double)t.Box.Width/t.Box.Height).OrderBy(a=>a).ElementAt(tiles.Count==3?1:0);
             return aspect>1.48&&aspect>narrowest*1.22;
         }
@@ -719,6 +738,23 @@ public partial class Vision {
     }
     TileGroup OtherSet(Pixels p,List<Surface> tiles,int seat){
         var upright=(RotateFlipType)(seat==1?3:seat==2?2:1);
+        if(seat==2){
+            var faces=new List<int>();int calledFar=-1;
+            foreach(var t in tiles){
+                if(t.Back){faces.Add(-1);continue;}
+                bool side=CrosswiseInSet(t,tiles,seat);
+                using(var flat=FlatFace(p,t,side?RotateFlipType.Rotate270FlipNone:upright))
+                using(var sample=new Bitmap(flat,48,64)){
+                    var hit=Match(sample,new Rectangle(Point.Empty,sample.Size),true,true,H,true,false,true);
+                    if(!hit.Accepted||hit.Error>.10){faces.Clear();break;}
+                    faces.Add(hit.Id);if(side)calledFar=hit.Id;
+                }
+            }
+            if(faces.Count==4&&faces[0]<0&&faces[3]<0&&faces[1]>=0&&faces[1]==faces[2]&&faces[1]%9!=4)
+                faces[0]=faces[3]=faces[1];
+            if(faces.Count>=3&&faces.All(t=>t>=0)&&LegalGroup(faces))
+                return new TileGroup{Seat=seat,Called=calledFar,Ids=faces.ToArray(),Left=tiles[0].Box.Left};
+        }
         if(tiles.Count==3&&tiles.All(t=>!t.Back)){
             var side=tiles.Single(t=>CrosswiseInSet(t,tiles,seat));
             var turned=SurfaceTile(p,side,(RotateFlipType)(((int)upright+1)%4),true);

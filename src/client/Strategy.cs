@@ -355,6 +355,8 @@ public partial class Strategy {
             CompareOpenRisks(f,ranked);
         if(!threat&&f.EstimatedWall>=24&&ranked[0].Distance>0)
             CompareRoutes(f,ranked);
+        if(!threat&&ranked[0].Distance>0)
+            CompareRetainedTiles(f,ranked);
         if(!f.Closed&&f.NearDraw&&f.EstimatedWall>=4&&ranked[0].Distance==0&&
            ranked[0].RonDraws.Count==0&&ranked[0].ExpectedLoss>0){
             var locked=ranked[0];
@@ -428,6 +430,117 @@ public partial class Strategy {
     }
     static bool Neighbours(int id,int[] c,int step){
         return id%9>=step&&c[id-step]>0||id%9+step<9&&c[id+step]>0;
+    }
+    // Compare positional choices the short-horizon return does not resolve.
+    // Each promotion keeps a legal discard and caps any extra immediate risk.
+    void CompareRetainedTiles(Frame f,List<Choice> cuts){
+        var first=cuts[0];int id=Tiles.Base(first.Tile);
+        var c=Tiles.Counts(f.Ids);var known=f.Known;
+        var own=f.Rivers.Concat(f.EarlierDiscards).Where(t=>t.Seat==0).Select(t=>Tiles.Base(t.Id)).ToArray();
+        var same=cuts.Where(a=>a.Distance==first.Distance&&a.YakuDistance<=first.YakuDistance&&
+            !a.BreaksAnchor&&f.Bonus(a.Tile)==0&&a.ExpectedLoss<=first.ExpectedLoss+18).ToList();
+        // Do not give up a red five solely because a coarse value forecast
+        // puts both discards at the same capped win value.
+        if(first.Tile>=34&&first.Distance==1){
+            var ordinary=cuts.Where(a=>a.Distance==1&&f.Bonus(a.Tile)==0&&a.Outs>=first.Outs&&
+                a.ExpectedLoss<=first.ExpectedLoss+.015*first.WinPoints&&a.Adjusted>=.9*first.Adjusted)
+                .OrderByDescending(a=>a.Adjusted).FirstOrDefault();
+            Promote(cuts,ordinary,"进张相同，保留赤五及其打点");
+            if(ordinary!=null)return;
+        }
+        if(f.EstimatedWall<32||first.Adjusted<=0)return;
+        bool livePair=Enumerable.Range(27,7).Any(t=>c[t]==2&&known[t]<4&&f.HonorHan(t)>0);
+        if(f.Open>0){
+            if(!f.Closed&&first.Distance>=2&&livePair&&id>=27&&c[id]==1&&f.HonorHan(id)>0&&known[id]<=2){
+                var edge=same.Where(a=>a.Tile<27&&Outside(a.Tile)&&Lone(a.Tile,c)&&
+                    a.Outs>=first.Outs*.85&&a.Adjusted>=.80*first.Adjusted)
+                    .OrderBy(a=>a.Tile/9==f.Meld.Where(t=>t<27).Select(t=>t/9).DefaultIfEmpty(-1).First())
+                    .ThenByDescending(a=>a.Adjusted).FirstOrDefault();
+                Promote(cuts,edge,"副露后保留第二种役牌，先清没有连接的幺九");
+            }
+            return;
+        }
+        int[] suits=Enumerable.Range(0,3).Select(s=>c.Skip(9*s).Take(9).Sum()).ToArray();
+        int main=Array.IndexOf(suits,suits.Max()),pairs=c.Count(n=>n>=2);
+        if(first.Distance>=4&&f.OpponentGroups.Count>=2&&first.WinPoints<3900){
+            var faster=cuts.Where(a=>a.Distance<first.Distance&&a.Outs>=first.Outs*.60&&
+                a.WinPoints>=first.WinPoints*.90&&a.ExpectedLoss<=first.ExpectedLoss+10&&f.Bonus(a.Tile)==0)
+                .OrderBy(a=>a.Distance).ThenByDescending(a=>a.Outs).ThenByDescending(a=>a.Adjusted).FirstOrDefault();
+            if(faster!=null){Promote(cuts,faster,"对手已鸣牌，保留原向听数，比较下一步进张");return;}
+        }
+        if(livePair&&suits[main]+c.Skip(27).Sum()>=11&&suits[main]>=7&&first.Distance>=2){
+            if(id>=27&&f.HonorHan(id)>0&&c[id]==1&&known[id]<=2){
+                var outside=same.Where(a=>a.Tile<27&&a.Tile/9!=main&&Lone(a.Tile,c)&&
+                    a.Adjusted>=.90*first.Adjusted&&a.Outs>=.78*first.Outs).OrderByDescending(a=>a.Adjusted).FirstOrDefault();
+                if(outside!=null){Promote(cuts,outside,"主花色和役牌集中，先切杂色孤张");return;}
+            }
+            if(id<27&&id/9!=main&&f.OpponentGroups.Select(g=>g.Seat).Distinct().Count()>=2){
+                var exhausted=same.FirstOrDefault(a=>a.Tile>=27&&known[a.Tile]>=3&&own.Contains(a.Tile)&&
+                    a.Outs>=first.Outs&&a.Adjusted>=.70*first.Adjusted);
+                if(exhausted!=null){Promote(cuts,exhausted,"两家已鸣牌，先切自己打过且至多剩一枚的字牌");return;}
+            }
+        }
+        if(pairs>=4&&first.Distance==6-pairs&&first.Distance<=2){
+            c[id]--;int regular=StandardShanten(c,0);c[id]++;
+            if(regular>=first.Distance+2){
+                // When regular blocks are much further away, live honors
+                // and ends are good future tanki. A neighbouring pair does
+                // not by itself justify keeping a hard-to-win middle tile.
+                var candidates=same.Where(a=>a.Tile<27&&c[a.Tile]==1&&a.Outs>=first.Outs&&
+                    a.Adjusted>=.96*first.Adjusted).ToList();
+                var middle=candidates.Where(a=>!Outside(a.Tile)&&Enumerable.Range(0,27).Any(t=>
+                    t/9==a.Tile/9&&Math.Abs(t-a.Tile)==1&&c[t]==2))
+                    .OrderBy(a=>PairOffer(a.Tile,known)).FirstOrDefault();
+                if(first.Distance==1&&Outside(id)&&middle!=null){Promote(cuts,middle,"七对子比普通手快两步，保留易作单骑的幺九和字牌");return;}
+                if(first.Distance==1&&id<27&&Neighbours(id,c,1)&&suits.Count(count=>count>=5)==2){
+                    var floating=same.FirstOrDefault(a=>a.Tile<27&&Outside(a.Tile)&&suits[a.Tile/9]==1&&
+                        a.Outs+1>=first.Outs&&a.Adjusted>=.84*first.Adjusted);
+                    if(floating!=null){Promote(cuts,floating,"先清第三门孤张，五对之外仍保留连续牌形");return;}
+                }
+                if(first.Distance==2&&id>=27&&f.HonorHan(id)>0){
+                    var edges=candidates.Where(a=>Outside(a.Tile)&&Lone(a.Tile,c))
+                        .OrderBy(a=>SpareTilePotential(f,a.Tile,c,known)).ThenByDescending(a=>a.Adjusted).ToList();
+                    if(edges.Count>0){
+                        foreach(var edge in edges.AsEnumerable().Reverse())Promote(cuts,edge,"七对子路线较快，活役牌可成对，也能转碰");
+                        return;
+                    }
+                }
+            }
+        }
+        if(first.Distance>=2&&id<27&&f.Ids.Sum(t=>f.Bonus(t))>=2){
+            if(c[id]==2&&id%9>=2&&id%9<=6&&c[id-2]>0&&c[id+2]>0){
+                var edge=same.FirstOrDefault(a=>a.Tile<27&&Outside(a.Tile)&&c[a.Tile]==1&&
+                    c[a.Tile+(a.Tile%9==0?1:-1)]==1&&a.Outs>=1.25*first.Outs&&a.Adjusted>=.78*first.Adjusted);
+                if(edge!=null){Promote(cuts,edge,"保留对子两侧的嵌张变化，拆边搭可增加直接进张");return;}
+            }
+            if(c[id]==1&&TwoSidedConnection(id,c,known)){
+                var side=same.FirstOrDefault(a=>a.Tile<27&&(a.Tile%9==1||a.Tile%9==7)&&c[a.Tile]==1&&
+                    c[a.Tile+(a.Tile%9==1?-1:1)]==2&&c[a.Tile+(a.Tile%9==1?1:-1)]==0&&
+                    a.Outs+1>=first.Outs&&a.Adjusted>=.95*first.Adjusted);
+                if(side!=null){Promote(cuts,side,"保留独立两面和幺九对子，先切重叠的边搭");return;}
+            }
+        }
+        if(f.OpponentGroups.Count==0&&first.Distance>=2){
+            if(id>=27&&f.HonorHan(id)>0&&Lone(id,c)&&known[id]==1&&livePair){
+                var isolated=same.Where(a=>a.Tile<27&&Lone(a.Tile,c)&&a.Outs>=first.Outs&&a.Adjusted>=.88*first.Adjusted)
+                    .OrderBy(a=>DoraConnections(f,a.Tile)).ThenBy(a=>SpareTilePotential(f,a.Tile,c,known)).FirstOrDefault();
+                if(isolated!=null){Promote(cuts,isolated,"保留活役牌和靠近宝牌的数牌，先打独立浮牌");return;}
+            }
+            if(first.Distance>=3&&((id<27&&Lone(id,c))||(id>=27&&f.HonorHan(id)==0))&&c.Skip(27).Sum()<=3){
+                var guest=same.Where(a=>a.Tile>=27&&c[a.Tile]==1&&f.HonorHan(a.Tile)==0&&
+                    a.Outs>=first.Outs&&a.Adjusted>=.97*first.Adjusted&&a.ExpectedLoss<=first.ExpectedLoss)
+                    .OrderByDescending(a=>a.Tile==f.Ids.Last()).ThenByDescending(a=>a.Adjusted).FirstOrDefault();
+                if(guest!=null){Promote(cuts,guest,"孤张客风难以进张，巡目尚早，保留数牌连接");return;}
+            }
+            if(id<27&&Outside(id)&&Lone(id,c)&&DoraConnections(f,id)>0){
+                var other=same.FirstOrDefault(a=>a.Tile<27&&Outside(a.Tile)&&Lone(a.Tile,c)&&
+                    DoraConnections(f,a.Tile)==0&&a.Outs>=first.Outs&&a.Adjusted>=.98*first.Adjusted);
+                Promote(cuts,other,"两张幺九同进张，留下能靠近宝牌的一张");
+            }
+        }
+    }
+    static int DoraConnections(Frame f,int tile){
+        return f.Indicators.Select(Tiles.DoraAfter).Count(d=>d<27&&d/9==tile/9&&Math.Abs(d-tile)<=2);
     }
     // Two open hands may both advance before the next turn. For a cheap
     // hand, account for the second tile we may need to discard as well.

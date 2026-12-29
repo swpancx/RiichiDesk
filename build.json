@@ -1,5 +1,5 @@
 {
-  "tag": "v1.8.0",
+  "tag": "v1.9.0",
   "sl": false,
   "models": false,
   "temporal": false,
@@ -20,6 +20,7 @@
     "assets/river-extra.png,river-extra.png",
     "assets/river-man.png,river-man.png",
     "assets/meld-man.png,meld-man.png",
+    "assets/far-meld.png,far-meld.png",
     "assets/atlas.png,atlas.png",
     "assets/demo.png,demo.png",
     "assets/open-demo.png,open-demo.png",

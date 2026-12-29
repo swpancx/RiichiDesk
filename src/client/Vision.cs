@@ -71,6 +71,7 @@ public partial class Vision {
     readonly List<KeyValuePair<int,double[]>> riverMan=new List<KeyValuePair<int,double[]>>();
     readonly List<KeyValuePair<int,double[]>> flatLibrary=new List<KeyValuePair<int,double[]>>();
     readonly List<KeyValuePair<int,double[]>> meldMan=new List<KeyValuePair<int,double[]>>();
+    readonly List<KeyValuePair<int,double[]>> farMeld=new List<KeyValuePair<int,double[]>>();
     static readonly int[] Extra={31,34,35,36};
     public static Bitmap Asset(string name){
         using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
@@ -95,6 +96,10 @@ public partial class Vision {
         using(var atlas=Asset("meld-man.png"))for(int id=0;id<9;id++)for(int y=0;y<atlas.Height;y+=64){
             if(atlas.GetPixel(id*48+24,y+32).A!=0)
                 meldMan.Add(new KeyValuePair<int,double[]>(id,Glyph(atlas,new Rectangle(id*48,y,48,64),false)));
+        }
+        using(var atlas=Asset("far-meld.png"))for(int id=0;id<34;id++)for(int x=0;x<atlas.Width;x+=48){
+            if(atlas.GetPixel(x+24,id*64+32).A!=0)
+                farMeld.Add(new KeyValuePair<int,double[]>(id,Glyph(atlas,new Rectangle(x,id*64,48,64),false)));
         }
     }
     static double Level(double n){return Math.Max(0,Math.Min(1,n));}
@@ -144,7 +149,7 @@ public partial class Vision {
         for(int k=0;k<length;k++){double a=f[k],v=t[k];error+=(a-v)*(a-v);power+=a*a+v*v;}
         return error/(power+1.4);
     }
-    HandTile Match(Bitmap b,Rectangle box,bool exposed=false,bool board=false,int rows=H,bool meld=false,bool sideRiver=false) {
+    HandTile Match(Bitmap b,Rectangle box,bool exposed=false,bool board=false,int rows=H,bool meld=false,bool sideRiver=false,bool far=false) {
         var f=exposed?Glyph(b,box,false):Features(b,box);
         var refs=exposed?exposedLibrary:library;
         double best=2,second=2;int which=-1;
@@ -158,6 +163,8 @@ public partial class Vision {
         if(sideRiver)foreach(var reference in riverMan)
             distances[reference.Key]=Math.Min(distances[reference.Key],Difference(f,reference.Value,rows*W*3));
         if(meld)foreach(var reference in meldMan)
+            distances[reference.Key]=Math.Min(distances[reference.Key],Difference(f,reference.Value,rows*W*3));
+        if(far)foreach(var reference in farMeld)
             distances[reference.Key]=Math.Min(distances[reference.Key],Difference(f,reference.Value,rows*W*3));
         for(int id=0;id<distances.Length;id++){
             double d=distances[id];
@@ -476,6 +483,35 @@ public partial class Vision {
         }
         return tile;
     }
+    HandTile ReplayFace(Bitmap b,Rectangle box,int rows){
+        var first=Match(b,box,false,false,rows);
+        if(first.Accepted||first.Id<34||first.Margin<.08)return first;
+        // Animated highlights bleach a band of the red ink. Score only the
+        // unaffected part, and require the same red five to win independently.
+        using(var small=new Bitmap(W,H))
+        using(var g=Graphics.FromImage(small)){
+            g.DrawImage(b,new Rectangle(0,0,W,H),box,GraphicsUnit.Pixel);
+            var observed=Features(b,box);var mask=new bool[W*H];int bright=0;
+            for(int y=1;y<rows-1;y++)for(int x=1;x<W-1;x++){
+                var p=small.GetPixel(x,y);
+                mask[y*W+x]=p.R>229&&p.G>228&&p.B>228;
+                if(mask[y*W+x])bright++;
+            }
+            if(bright<W||bright>W*rows*.45)return first;
+            var scores=Enumerable.Repeat(2.0,37).ToArray();
+            for(int i=0;i<library.Length;i++){
+                double error=0,power=0;var pattern=library[i];
+                for(int k=0;k<rows*W*3;k++)if(!mask[k/3]){
+                    double a=observed[k],v=pattern[k];error+=(a-v)*(a-v);power+=a*a+v*v;
+                }
+                int id=i<37?i:Extra[i-37];
+                scores[id]=Math.Min(scores[id],error/(power+1.4));
+            }
+            double best=scores[first.Id],margin=scores.Where((d,i)=>i!=first.Id).Min()-best;
+            if(best<.15&&margin>.07)return new HandTile{Id=first.Id,Face=box,Error=best,Margin=margin};
+            return first;
+        }
+    }
     HandTile ReplayTile(Bitmap b,Rectangle box){
         // MAKA's orange played-tile label covers the bottom of the glyph.
         int rows=H;
@@ -489,7 +525,10 @@ public partial class Vision {
         }
         var paper=b.GetPixel(box.X+box.Width/10,box.Top+box.Height/12);
         bool tinted=paper.R>200&&paper.R-paper.G>30&&Math.Abs(paper.G-paper.B)<10;
-        if(rows==H&&!tinted)return Standing(b,box);
+        if(rows==H&&!tinted){
+            var normal=Standing(b,box);
+            return normal.Accepted?normal:ReplayFace(b,box,rows);
+        }
         if(!tinted)return Match(b,box,false,false,rows);
         using(var patch=b.Clone(box,PixelFormat.Format24bppRgb))
         using(var clean=new Bitmap(box.Width,box.Height))
@@ -499,7 +538,26 @@ public partial class Vision {
             matrix.Matrix22=(float)paper.R/Math.Max(1,(int)paper.B);attr.SetColorMatrix(matrix);
             var area=new Rectangle(Point.Empty,box.Size);
             g.DrawImage(patch,area,0,0,box.Width,box.Height,GraphicsUnit.Pixel,attr);
-            var t=Match(clean,area,false,false,rows);t.Face=box;return t;
+            var t=ReplayFace(clean,area,rows);t.Face=box;return t;
+        }
+    }
+    void ReplayDraw(Bitmap b,Pixels p,List<Rectangle> row){
+        if(row.Count!=13)return;
+        var last=row.Last();int w=last.Width,begin=last.Right+w/4,end=last.Right+2*w;
+        if(end>=p.Width)return;
+        for(int y=last.Top+2;y<last.Bottom-2;y+=Math.Max(1,w/20)){
+            int x=begin;
+            while(x<end){
+                while(x<end&&!p.Face(x,y))x++;
+                int left=x;
+                while(x<end&&p.Face(x,y))x++;
+                if(Math.Abs(x-left-w)>w*.09||left-last.Right>w*.68)continue;
+                var face=new Rectangle(left,last.Y,x-left,last.Height);
+                if(!ReplayTile(b,face).Accepted)continue;
+                int top=Edge(p,new Rectangle(left,y,x-left,1),-1),bottom=Edge(p,new Rectangle(left,y,x-left,1),1);
+                if(Math.Abs(top-last.Top)>w*.12||Math.Abs(bottom-last.Bottom)>w*.12)continue;
+                row.Add(face);return;
+            }
         }
     }
     public Frame Read(Bitmap b) {
@@ -507,6 +565,7 @@ public partial class Vision {
         var pixels=new Pixels(b);f.Replay=HasReplayBar(pixels);
         pixels.ReplayHand=f.Replay;
         var row=FindRow(pixels);
+        if(f.Replay)ReplayDraw(b,pixels,row);
         foreach(var r in row){
             var t=f.Replay?ReplayTile(b,r):null;
             f.Row.Add(t!=null&&t.Accepted?t:CurrentFace(b,pixels,r,false));

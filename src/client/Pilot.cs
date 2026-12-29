@@ -10,6 +10,7 @@ public class CallLine {
     public double Expected;
     public bool UnclearYaku;
     public bool WeakChi;
+    public bool BreaksRun;
     public bool Matches(int a,int b){return (A==a&&B==b)||(A==b&&B==a);}
 }
 public class Move {
@@ -249,6 +250,20 @@ public class TablePilot {
                 }
                 bool drawRoute=kind!=Command.Kan&&after.NearDraw&&line.Distance<start&&(line.Distance==0||line.Distance==1&&line.Outs>0&&after.EstimatedWall>=4);
                 line.UnclearYaku=!drawRoute&&!CallHasRoute(after,retained,visible,line.Distance,beforeYaku,f.Closed,firstCut);
+                if(kind==Command.Chi&&f.Closed&&!drawRoute){
+                    bool liveValuePair=Enumerable.Range(27,7).Any(t=>retained[t]==2&&visible[t]<4&&f.HonorHan(t)>0);
+                    if(liveValuePair&&line.Distance==1&&line.Distance<start&&used.Sum(t=>f.Bonus(t))>0&&
+                       strategy.OpenYakuDistance(after,retained,visible,true)<=2)
+                        line.UnclearYaku=false;
+                    if(start>=3&&line.Distance>=2&&!strategy.EstablishedOpenYaku(after,retained)){
+                        // Opening an existing run to take a different one can
+                        // leave the scoring pair as the only route to a yaku.
+                        int suit=incoming/9*9,lo=Tiles.Base(line.A),hi=Tiles.Base(line.B);
+                        line.BreaksRun=Enumerable.Range(suit,7).Any(t=>c[t]>0&&c[t+1]>0&&c[t+2]>0&&
+                            ((lo>=t&&lo<=t+2&&c[lo]==1)||(hi>=t&&hi<=t+2&&c[hi]==1))&&
+                            (retained[t]==0||retained[t+1]==0||retained[t+2]==0));
+                    }
+                }
                 if(kind==Command.Chi&&line.Distance>0&&!drawRoute&&f.EstimatedWall<=32&&
                    f.OpponentGroups.GroupBy(g=>g.Seat).Any(g=>g.Count()>=2&&g.Any(t=>t.Ids.Length==4||t.Ids.Any(id=>f.Bonus(id)>0)))){
                     // Don't open a cheap distant hand for no gain. When
@@ -266,7 +281,7 @@ public class TablePilot {
                             line.WeakChi=true;
                     }
                 }
-                line.Value=line.Expected>pass&&!line.UnclearYaku&&!line.WeakChi?1:0;
+                line.Value=line.Expected>pass&&!line.UnclearYaku&&!line.WeakChi&&!line.BreaksRun?1:0;
             }
         }
         if(callCache.Count>=12)callCache.Clear();callCache[key]=options;return options;
@@ -307,6 +322,18 @@ public class TablePilot {
             reason="建议跳过杠。已有对手立直，"+(pon!=null?"加杠还有被抢杠的风险。":"这手杠后仍未听牌。");return false;
         }
         double points=strategy.WaitExpectation(after,true,Strategy.ForecastTurns(f,Choices(f).Min(c=>c.Distance)));
+        // A fresh indicator can add han to an opponent's already exposed
+        // triplet. Price that risk if keeping our triplet already has value.
+        if(pon==null&&advance.Distance>0&&f.EstimatedWall<=32&&Tiles.Base(discard.Tile)==id&&
+           discard.WinPoints>=(f.SeatWind==27?11600:7700)){
+            var visible=f.Known;
+            int pool=visible.Sum(k=>Math.Max(0,4-k));
+            var rival=f.OpponentGroups.Where(g=>g.Called>=0).GroupBy(g=>g.Seat);
+            double risk=rival.Sum(seat=>Enumerable.Range(0,34).Sum(ind=>
+                Math.Max(0,4-visible[ind])*seat.Sum(g=>g.Ids.Count(t=>Tiles.Base(t)==Tiles.DoraAfter(ind)))))/
+                (double)Math.Max(1,pool);
+            points-=risk*2000;
+        }
         if(advance.Outs==0||points<discard.Adjusted){
             reason="建议跳过杠，保留当前进张和打点。";return false;
         }
@@ -532,6 +559,7 @@ public class TablePilot {
                 var hit=buttons.FirstOrDefault(h=>h.Kind==kind);if(hit==null)continue;
                 var options=Calls(f,kind,incoming);
                 if(options.Any(l=>l.WeakChi))Hint="建议跳过。对手副露有打点，吃牌未提速或留下振听风险。";
+                if(options.Count>0&&options.All(l=>l.BreaksRun))Hint="建议跳过。这次吃牌拆掉已有顺子，离听牌较远，副露后仍要另找役。";
                 if(options.Count>0&&options.All(l=>l.UnclearYaku))unclearYaku=true;
                 // The button does not identify the offered tile. Commit only
                 // when every plausible incoming value has a useful legal call.

@@ -314,7 +314,8 @@ public partial class Strategy {
         return value;
     }
     Return ReadyCycle(Frame f,int[] c,int[] known,Choice waits,int pool,int red,bool declare,bool furiten,out double pr,bool priceUra=false){
-        double ron=0,self=0,ronPoints=0,selfPoints=0;
+        double ron=0,self=0,ronPoints=0,selfPoints=0,lockedRon=0,lockedPoints=0;
+        int locked=f.Riichi.Skip(1).Count(r=>r);
         foreach(int w in waits.Draws){
             c[w]++;int copies=Math.Max(0,4-known[w]);
             double t=WinValue(f,c,w,red,true,false,declare),r=furiten?0:WinValue(f,c,w,red,false,false,declare);
@@ -342,10 +343,19 @@ public partial class Strategy {
                     offered*=PairOffer(w,known);
                 }
                 ron+=offered;ronPoints+=offered*r;
+                lockedRon+=copies;lockedPoints+=copies*r;
             }
         }
-        pr=ron/pool;
-        return new Return{Chance=pr+(1-pr)*self/pool,Points=(ronPoints+(1-pr)*selfPoints)/pool};
+        // A declared opponent discards a nonwinning draw even when it is
+        // dora. Only the remaining opponents choose which tile to release.
+        double normalShare=(3-locked)/3.0;
+        pr=normalShare*ron/pool;
+        double income=normalShare*ronPoints/pool;
+        for(int seat=0;seat<locked;seat++){
+            income+=(1-pr)*lockedPoints/pool;
+            pr+=(1-pr)*lockedRon/pool;
+        }
+        return new Return{Chance=pr+(1-pr)*self/pool,Points=income+(1-pr)*selfPoints/pool};
     }
     static Return RepeatCycle(Return cycle,int turns){
         double chance=1-Math.Pow(1-cycle.Chance,turns);
