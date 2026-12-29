@@ -25,7 +25,7 @@ internal sealed class MatchLog : IDisposable {
     public string Folder {get{return root;}}
     public MatchLog(string path=null){
         root=path??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                               "RiichiDesk","2.1","Diagnostics");
+                               "RiichiDesk",Release.Display,"Diagnostics");
     }
     public string Recent(){lock(gate)return string.Join(Environment.NewLine,history);}
     public void Write(string stage,string message){
@@ -95,7 +95,7 @@ public partial class Desk {
     }
     void ShowLog(){
         if(running)Stop("已暂停监控，可以查看诊断日志。");
-        using(var dialog=new Form{Text="本地诊断日志 · 2.1",ClientSize=new Size(895,520),
+        using(var dialog=new Form{Text="本地诊断日志 · "+Release.Display,ClientSize=new Size(895,520),
                                    StartPosition=FormStartPosition.CenterParent}){
             var note=new Label{Text="仅保存在本机，最多保留 10 个约 1 MB 的文件。F7 不会清空日志。"+
                 (journal.Failure==""?"":"    写入失败 "+journal.Failure+"，可复制下方内容。"),AutoEllipsis=true};

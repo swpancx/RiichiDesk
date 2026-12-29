@@ -1,9 +1,9 @@
 {
-  "tag": "v2.1-diag",
+  "tag": "v2.2",
   "sl": true,
   "models": false,
   "temporal": false,
-  "sha256": "5bcf1ff8211fc4bc8b895b718db39f21b5e82515404fb82d5b2b76f92ca5b427",
+  "sha256": "ef25c23e061e3878661a65e2f1079ce3d21ae314b9a953b5bbf97b95b80bd6cf",
   "sources": [
     "src/Desktop.cs",
     "src/client/TableState.cs",
