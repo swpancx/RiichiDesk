@@ -11,7 +11,7 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion(RiichiDesk.Release.Display)]
 
 namespace RiichiDesk {
-internal static class Release { public const string Version="2.0.0.0", Display="2.0"; }
+internal static class Release { public const string Version="2.1.0.0", Display="2.1"; }
 sealed class TableHint : Form {
     public TableHint(){
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
@@ -43,7 +43,7 @@ sealed class TableHint : Form {
         if(!Visible)Show();
     }
 }
-public class Desk : Form {
+public partial class Desk : Form {
     static readonly Color Paper=Color.FromArgb(247,247,241), Ink=Color.FromArgb(29,46,38),
         Green=Color.FromArgb(28,95,70), Muted=Color.FromArgb(80,99,87), Line=Color.FromArgb(217,224,214);
     readonly Vision vision=new Vision();readonly Strategy strategy=new Strategy();
@@ -64,7 +64,12 @@ public class Desk : Form {
     public string LogFolder;DateTime lastSample,attachUntil;
     readonly Queue<string> decisions=new Queue<string>();
     void RecordDiscard(Frame f,Move sent){
-        if(sent.Kind!=Command.Discard||sent.Index<0||sent.Index>=f.Row.Count)return;
+        if(sent.Kind!=Command.Discard){
+            if(decisions.Count>=128)decisions.Dequeue();
+            decisions.Enqueue(DateTime.Now.ToString("HH:mm:ss")+"  "+Hit.Name(sent.Kind)+"    "+engineState.Text);
+            return;
+        }
+        if(sent.Index<0||sent.Index>=f.Row.Count)return;
         string summary="当前未显示候选";
         if(choices.Count>0&&lastKey==f.AnalysisKey){
             summary=string.Join("，",choices.Take(3).Select(a=>Tiles.Name(a.Tile)+"（"+Distance(a.Distance)+
@@ -75,7 +80,7 @@ public class Desk : Form {
             "  "+sent.Area+"  余牌 "+f.EstimatedWall+"\r\n手牌  "+Names(f.Ids)+"    副露  "+Names(f.Meld)+
             "\r\n立直  "+string.Join(" ",seats.Where((s,i)=>f.Riichi[i]))+
             "    不可选  "+Names(f.Row.Where(t=>t.Disabled).Select(t=>t.Id))+
-            "\r\n建议  "+summary+"\r\n公开牌面与本手编码  "+f.AnalysisKey;
+            "\r\n引擎  "+engineState.Text+"\r\n建议  "+summary+"\r\n公开牌面与本手编码  "+f.AnalysisKey;
         if(decisions.Count>=128)decisions.Dequeue();
         decisions.Enqueue(line);
     }
@@ -83,7 +88,7 @@ public class Desk : Form {
         using(var dialog=new Form{Text="出牌记录 v"+Release.Display,ClientSize=new Size(830,470),
             StartPosition=FormStartPosition.CenterParent}){
             var box=new TextBox{Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,ScrollBars=ScrollBars.Vertical,Font=F(10),
-                Text="最近 128 次自动切牌点击，最新在前。点击不代表游戏已接受。关闭助手后清空。可按 Ctrl+A、Ctrl+C 复制。\r\n\r\n"+
+                Text="最近 128 次自动操作，最新在前。点击不代表游戏已接受。关闭助手后清空。可按 Ctrl+A、Ctrl+C 复制。\r\n\r\n"+
                     (decisions.Count==0?"还没有自动切牌记录。":string.Join("\r\n\r\n",decisions.Reverse()))};
             dialog.Controls.Add(box);box.Select(0,0);dialog.ShowDialog(this);
         }
@@ -96,9 +101,9 @@ public class Desk : Form {
     Font F(float n,bool bold=false){return new Font("Microsoft YaHei UI",n*1.4f,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
     public Desk() {
         pilot=new TablePilot(strategy);
-        Text="日麻手牌助手 v"+Release.Display;BackColor=Paper;ForeColor=Ink;Font=F(10);AutoScaleMode=AutoScaleMode.None;
+        Text="日麻手牌助手 "+Release.Display+" 版 · SL";BackColor=Paper;ForeColor=Ink;Font=F(10);AutoScaleMode=AutoScaleMode.None;
         ClientSize=new Size(980,680);MinimumSize=new Size(940,675);StartPosition=FormStartPosition.CenterScreen;
-        var title=new Label();LabelAt(title,Text,26,17,460,45,24,true);
+        var title=new Label();LabelAt(title,Text,26,15,452,45,21,true);
         AddButton("只开自动和牌",490,22,136,delegate{Arm(true,true);},false);
         AddButton("出牌记录",774,64,136,ShowDecisions,false);
         var policyLabel=new Label();LabelAt(policyLabel,"九种九牌",640,32,80,28,11,true);
@@ -108,7 +113,7 @@ public class Desk : Form {
             strategy.OpeningPolicy=(OpeningPreference)policy.SelectedIndex;
             if(current.Valid)ShowFrame(current,"九种九牌策略已更新",null);
         };
-        var subtitle=new Label();LabelAt(subtitle,"四人日麻  /  手牌与副露分析",29,64,510,26,11,false);subtitle.ForeColor=Muted;
+        SetupSL();
         AddButton("导入截图",28,108,105,delegate{OpenFile();},true);
         AddButton("观察窗口",142,108,105,delegate{Arm(false);},false);
         AddButton("自动打本场",256,108,105,delegate{Arm(true);},false);
@@ -129,7 +134,11 @@ public class Desk : Form {
             if(current.PastRiver.Length>0)rows.Add("先前已见、当前未显示　"+Names(current.PastRiver));
             MessageBox.Show(this,string.Join(Environment.NewLine,rows),"本局已识别的舍牌",MessageBoxButtons.OK,MessageBoxIcon.Information);
         },false);
-        AddButton("重置  F7",826,108,92,delegate{ResetTable();},false);
+        AddButton("重置  F7",826,108,92,delegate{
+            ResetTable();
+            // The click itself can take focus before the next monitor tick.
+            if(running&&!binding&&Desktop.GetForegroundWindow()==Handle)Desktop.Activate(target);
+        },false);
         LabelAt(source,"",29,169,884,25,10,true);
         strip.SetBounds(28,202,924,105);strip.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
         strip.BackColor=Color.FromArgb(226,233,223);strip.SizeMode=PictureBoxSizeMode.Zoom;Controls.Add(strip);
@@ -146,7 +155,7 @@ public class Desk : Form {
         table.BackColor=Color.White;table.ForeColor=Ink;Controls.Add(table);
         LabelAt(status,"",29,624,924,48,9,false);status.Anchor=AnchorStyles.Bottom|AnchorStyles.Left|AnchorStyles.Right;status.ForeColor=Muted;
         timer.Interval=200;timer.Tick+=delegate{Tick();};
-        FormClosed+=delegate{timer.Stop();timer.Dispose();tip.Dispose();if(hotkey)Desktop.UnregisterHotKey(Handle,1);if(resetKey)Desktop.UnregisterHotKey(Handle,2);atlas.Dispose();if(strip.Image!=null)strip.Image.Dispose();};
+        FormClosed+=delegate{CloseSL();timer.Stop();timer.Dispose();tip.Dispose();if(hotkey)Desktop.UnregisterHotKey(Handle,1);if(resetKey)Desktop.UnregisterHotKey(Handle,2);atlas.Dispose();if(strip.Image!=null)strip.Image.Dispose();};
         ShowDemo();
     }
     void LabelAt(Label l,string t,int x,int y,int w,int h,float size,bool bold){
@@ -171,6 +180,8 @@ public class Desk : Form {
     void ResetTable(){
         bool reconnect=interrupted;
         tip.Hide();pilot.Reset();scenes.Reset();rivers.Reset();vision.ClearBoardCache();lastBounds=Rectangle.Empty;recentOffer="";
+        shownSL="";
+
         ShowFrame(new Frame(),"已重置",null);status.Text=running?"已清除记牌和待执行动作，正在重新读取牌桌。":"已清除本局。选择观察窗口或自动打本场可重新连接。";
         if(reconnect)Arm(resumeAuto,switchOnly);
     }
@@ -183,8 +194,8 @@ public class Desk : Form {
             if(dialog.ShowDialog()!=DialogResult.OK)return;
             try{using(var raw=new Bitmap(dialog.FileName))using(var b=new Bitmap(raw)){
                     var f=ReadTable(b);ShowFrame(f,"截图  ·  "+Path.GetFileName(dialog.FileName),b);
-                    var review=new TablePilot(strategy);review.Observe(f);
-                    var plan=review.Plan(b,vision,f);
+                    var review=new TablePilot(strategy);review.ChangePolicy(pilot.policy);review.Observe(f);
+                    var plan=review.Plan(b,vision,f);if(!f.Replay)DisplaySL(review,f,b,plan);
                     string prompt=DescribeOffer(f,plan,review);
                     status.Text=prompt!=""?prompt:"本地截图分析。进张已扣除手牌、各家已识别的面子和舍牌。";
                 }
@@ -203,8 +214,11 @@ public class Desk : Form {
     static string Distance(int n){return n==0?"听牌":n+" 向听";}
     static string Names(IEnumerable<int> ids){return string.Join("  ",ids.Select(Tiles.Name));}
     void ShowFrame(Frame f,string origin,Bitmap b){
-        current=f;source.Text=origin+(f.Table.Scores==null?"":"  ·  "+(f.Table.HandNumber>0?Tiles.Name(f.RoundWind)+f.Table.HandNumber+"局  ":"")+"本家 "+f.Table.Scores[0]+" 点")+(f.Replay?"  ·  牌谱回放":"")+"     |     "+f.Row.Count+" 张";
+        shownSL="";current=f;
+        if(pilot.policy!=null)engineState.Text="SL 模型已加载 · 等待可决策画面";
+        source.Text=origin+(f.Table.Scores==null?"":"  ·  "+(f.Table.HandNumber>0?Tiles.Name(f.RoundWind)+f.Table.HandNumber+"局  ":"")+"本家 "+f.Table.Scores[0]+" 点")+(f.Replay?"  ·  牌谱回放":"")+"     |     "+f.Row.Count+" 张";
         if(f.Open!=0)source.Text+="     |     副露 "+string.Join("  /  ",f.Groups.Select(g=>Names(g.Ids)));
+        if(f.Valid&&f.Row.Any(t=>t.Disabled))source.Text+="     |     灰牌 "+f.Row.Count(t=>t.Disabled)+" 张";
         if(f.Valid)source.Text+="     |     舍牌 "+f.RiverIds.Length+" 张　对手面子 "+f.OpponentGroups.Count+" 组";
         if(f.Indicators.Length>0)source.Text+="　指示 "+Names(f.Indicators)+" → 宝牌 "+Names(f.Indicators.Select(Tiles.DoraAfter));
         if(!f.FullPanel&&f.FlashDora.Length>0)source.Text+="　闪光 "+Names(f.FlashDora);
@@ -212,7 +226,11 @@ public class Desk : Form {
         simulate.Enabled=pick.Enabled=!running&&f.Valid&&f.Waiting;
         if(!f.Valid){
             headline.Text=f.Row.Count==0?"等待完整手牌":"手牌识别待确认";
-            detail.Text=f.Row.Count==0?"请使用能看清底部整排手牌的完整窗口或截图。":"请检查手牌和右下角的各组副露是否清晰。";
+            int expected=(14-f.Row.Count)/3;
+            detail.Text=f.Row.Count==0?"请使用能看清底部整排手牌的完整窗口或截图。":
+                f.Row.Any(t=>!t.Accepted)?"有 "+f.Row.Count(t=>!t.Accepted)+" 张手牌看不清，请移开遮挡。":
+                expected>f.Open?"读到 "+f.Row.Count+" 张手牌，和右下角的副露数量不符。请检查遮挡或等待动画结束。":
+                "请检查手牌和右下角的各组副露是否清晰。";
         }else{
             int[] c=Tiles.Counts(f.Ids);int n=strategy.Shanten(c,f.Open);
             if(Strategy.NineTerminalsOpening(f)&&!strategy.PursueOrphans(f)&&n>=0){
@@ -227,21 +245,13 @@ public class Desk : Form {
             }else if(f.Riichi[0]){
                 headline.Text="自己已立直";detail.Text="等待自摸或荣和。普通摸牌只可摸切。";
             }else{
-                choices=strategy.Rank(f);var best=choices[0];headline.Text=(strategy.PursueOrphans(f)?"国士无双 · 建议切 ":"建议切 ")+Tiles.Name(best.Tile);
-                detail.Text="切后"+Distance(best.Distance)+"，"+Acceptance(best);
-                if(choices.Any(a=>a.ExpectedLoss>0)||f.Riichi.Skip(1).Any(r=>r))detail.Text+=" 这张牌对立直或明显副露威胁的放铳估损约 "+best.ExpectedLoss.ToString("F0")+" 点。";
-                else if(strategy.PursueOrphans(f))detail.Text+=" 国士按余牌估算自摸机会，假设打到流局前。";
-                else detail.Text+=" 进攻估值按预计和率和打点计算。";
-                if(best.NextOuts>0)detail.Text+=" 进到一向听后平均约 "+best.NextOuts.ToString("F1")+" 枚进张。";
-                if(best.KeepsSafeTile)detail.Text="切后"+Distance(best.Distance)+"，"+Acceptance(best)+" 保留副露对手打过的安全牌。";
-                if(best.PreferDama)detail.Text+=" 建议默听，估计最低荣和 "+best.MinimumDamaRon+" 点。";
-                if(best.DrawTenpaiCredit>0)detail.Text+=" 余牌 "+f.EstimatedWall+" 张。已计入流局听牌收益，估值 "+best.DrawTenpaiCredit+" 点。";
-                detail.Text+=YakuNote(best);
-                if(!string.IsNullOrEmpty(best.Reason))detail.Text+=" "+best.Reason+"。";
-                foreach(var a in choices)AddRow(Tiles.Name(a.Tile),a);
+                headline.Text=pilot.policy==null?"SL 模型未加载":"等待 SL 分析";
+                detail.Text=pilot.policy==null?"请检查模型和运行库后重新启动。":"正在确认可以切出的手牌。";
             }
         }
-        PaintTiles(f,b,choices.Count>0?choices[0].Index:-1);
+        PaintTiles(f,b,-1);
+        if(!running&&pilot.policy!=null&&f.Valid&&!f.Waiting&&!f.Riichi[0]&&
+            !Strategy.NineTerminalsOpening(f)&&!f.Buttons.Any(h=>h.Kind==Command.Ron||h.Kind==Command.Tsumo))PreviewSL(f,b);
     }
     static string Acceptance(Choice a){
         if(a.TenpaiDraws!=null)return "可进有役听牌 "+a.TenpaiDraws.Count+" 种，按可见牌最多 "+a.TenpaiOuts+" 枚。";
@@ -290,6 +300,9 @@ public class Desk : Form {
         var old=strip.Image;strip.Image=view;if(old!=null)old.Dispose();
     }
     void Arm(bool click,bool onlyWin=false){
+        if(click&&!onlyWin&&pilot.policy==null){
+            status.Text="SL 模型未加载，无法开启自动打本场。请检查模型和运行库后重新启动。";return;
+        }
         Stop("");hotkey=Desktop.RegisterHotKey(Handle,1,0,119);
         switchOnly=onlyWin;
         if(click&&!hotkey){status.Text="F8 已被占用。请释放该快捷键，再开启自动操作。";return;}
@@ -358,9 +371,10 @@ public class Desk : Form {
                 if(switchOnly&&f.Buttons.Any(h=>h.Kind==Command.Finish)){Stop("本场结束，请手动确认。");return;}
                 if(f.Buttons.Any(h=>h.Kind==Command.Ended)){Stop("雀魂提示之前的对局已结束。");return;}
                 pilot.Observe(f);
-                if(!result&&(f.Replay!=current.Replay||(f.Valid?f.AnalysisKey!=lastKey:changed)))ShowFrame(f,origin,b);
+                if(!result&&(f.Valid!=current.Valid||f.Replay!=current.Replay||(f.Valid?f.AnalysisKey!=lastKey:changed)))ShowFrame(f,origin,b);
                 if(f.Replay&&automatic){Stop("检测到牌谱回放，自动切牌已停止。");return;}
                 var move=automatic?pilot.PlanAutomatic(b,vision,f,switchOnly):pilot.Plan(b,vision,f);
+                DisplaySL(pilot,f,b,move);
                 if(automatic&&pilot.AutoWinStatus!="")origin+="  ·  "+pilot.AutoWinStatus;
                 string prompt=DescribeOffer(f,move,pilot);tip.Display(bounds,prompt);
                 if(prompt!="")recentOffer=prompt;
@@ -377,6 +391,7 @@ public class Desk : Form {
                     Frame fresh=pilot.Repair(check,vision,ReadTable(check));
                     rivers.Project(fresh);
                     var verify=pilot.PlanAutomatic(check,vision,fresh,switchOnly);
+                    DisplaySL(pilot,fresh,check,verify);
                     if(switchOnly&&(verify==null||verify.Kind!=Command.EnableWin))return;
                     if(verify==null||verify.Key!=move.Key||!move.Area.Contains(verify.Area.X+verify.Area.Width/2,verify.Area.Y+verify.Area.Height/2)){
                         if(prompt!="")tip.Display(bounds,"画面已变化，请确认当前选项");return;
@@ -389,7 +404,7 @@ public class Desk : Form {
                     RecordDiscard(fresh,verify);
                     pilot.Sent(verify,fresh,check);
                     if(verify.Kind<=Command.Pass)recentOffer="已发送"+Hit.Name(verify.Kind)+"点击，等待牌桌响应。";
-                    Log("点击 "+Hit.Name(verify.Kind)+(verify.Kind==Command.Discard&&verify.Index>=0&&verify.Index<fresh.Row.Count?" "+Tiles.Name(fresh.Row[verify.Index].Id):"")+" "+verify.Area.Location);
+                    Log(engineState.Text+"  点击 "+Hit.Name(verify.Kind)+(verify.Kind==Command.Discard&&verify.Index>=0&&verify.Index<fresh.Row.Count?" "+Tiles.Name(fresh.Row[verify.Index].Id):"")+" "+verify.Area.Location);
                     if(verify.Kind==Command.Finish){Stop("已点击终局确认，本场自动操作结束。");return;}
                     status.Text="已点击"+Hit.Name(verify.Kind)+"。";
                 }

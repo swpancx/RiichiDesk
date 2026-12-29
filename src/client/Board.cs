@@ -949,12 +949,12 @@ public partial class Vision {
         }
         return result;
     }
-    void ReadVisibleGroups(Bitmap b,Pixels p,Frame f,List<Rectangle> row){
+    void ReadVisibleGroups(Bitmap b,Pixels p,Frame f,List<Rectangle> row,out List<Surface> baseline){
         int needed=(14-row.Count)/3,w=row[0].Width;
         var view=ButtonReader.Viewport(b.Size);
         var area=Area(view,.335,.77,.65,.225);
         var faces=Surfaces(p,area,(int)(w*.55),(int)(w*1.33),(int)(w*.43),(int)(w*1.05),true);
-        var baseline=faces.Where(s=>Math.Abs(s.Box.Bottom-(row[0].Bottom-w*.50))<w*.36)
+        baseline=faces.Where(s=>Math.Abs(s.Box.Bottom-(row[0].Bottom-w*.50))<w*.36)
             .OrderByDescending(s=>s.Box.Right).ToList();
         // In replay only, the next-difference button can split the last face.
         // Two matching tiles with the middle one turned cannot be a chi.

@@ -1,21 +1,26 @@
 {
-  "tag": "v2.0",
-  "sl": false,
+  "tag": "v2.1",
+  "sl": true,
   "models": false,
   "temporal": false,
-  "sha256": null,
+  "sha256": "5541d2cc4b726ab46542c01213937df26dbaab81c8121cd3a0b78b343aa93e48",
   "sources": [
+    "src/client/Buttons.cs",
+    "src/Desktop.cs",
+    "src/client/TableState.cs",
     "src/ExpectedValue.cs",
     "src/CallableHands.cs",
-    "src/client/TableState.cs",
-    "src/client/Repertoire.cs",
-    "src/client/Board.cs",
-    "src/client/Buttons.cs",
-    "src/client/Pilot.cs",
+    "src/SL/FeatureEncoder.cs",
+    "src/SL/LegalMask.cs",
+    "src/client/OnnxPolicy.cs",
     "src/client/App.cs",
-    "src/client/Vision.cs",
-    "src/client/Strategy.cs",
-    "src/Desktop.cs"
+    "src/client/Board.cs",
+    "src/client/Decide.cs",
+    "src/client/HandAnalysis.cs",
+    "src/client/ModelView.cs",
+    "src/client/Pilot.cs",
+    "src/client/SlPilot.cs",
+    "src/client/Vision.cs"
   ],
   "resources": [
     "assets/river-ranks.png,river-ranks.png",
@@ -37,6 +42,13 @@
   ],
   "libs": [
     "System.Drawing.dll",
-    "System.Windows.Forms.dll"
+    "System.Windows.Forms.dll",
+    "System.Web.Extensions.dll",
+    "netstandard.dll",
+    "Microsoft.ML.OnnxRuntime.dll",
+    "System.Buffers.dll",
+    "System.Memory.dll",
+    "System.Numerics.Vectors.dll",
+    "System.Runtime.CompilerServices.Unsafe.dll"
   ]
 }

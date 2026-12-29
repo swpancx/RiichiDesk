@@ -23,7 +23,7 @@ public class TileGroup {
         return (c==sorted[0]&&id==c+3)||(c==sorted[2]&&id==c-3);
     }
 }
-public class Frame {
+public partial class Frame {
     public TableState Table=new TableState();
     public List<HandTile> Row=new List<HandTile>(); public bool Replay,PossiblePrompt;
     internal List<HandTile[]> Pairs;
@@ -222,6 +222,15 @@ public partial class Vision {
             return Math.Min(r,Math.Min(g,b))>=185&&Math.Max(r,Math.Max(g,b))-Math.Min(r,Math.Min(g,b))<29||
                 ReplayHand&&y>Height*.82&&r>=207&&r<=239&&g>=155&&g<=193&&r-g>=30&&Math.Abs(g-b)<9;
         }
+        // Classify the two paper levels separately so a shaded edge cannot
+        // join its bright neighbour into one double-width face.
+        public int Paper(int x,int y,bool includeDim){
+            if(Face(x,y))return 1;
+            if(!includeDim)return 0;
+            int k=y*Stride+3*x,b=Data[k],g=Data[k+1],r=Data[k+2];
+            int low=Math.Min(r,Math.Min(g,b));
+            return low>=80&&low<185&&Math.Max(r,Math.Max(g,b))-low<22?2:0;
+        }
         public bool Gold(int x,int y) {
             int k=y*Stride+3*x;return Data[k+2]>190&&Data[k+1]>105&&Data[k+1]<211&&Data[k]<132&&Data[k+2]-Data[k+1]>39;
         }
@@ -243,14 +252,15 @@ public partial class Vision {
         }
         return false;
     }
-    static List<Rectangle> FindRow(Pixels p){
+    static List<Rectangle> FindRow(Pixels p,bool includeDim=false){
         var best=new List<Rectangle>();double high=-1;
         int min=Math.Max(16,(int)(p.Width*.029)),max=(int)(p.Width*.068);
         for(int y=(int)(p.Height*.76);y<p.Height-2;y+=Math.Max(1,p.Height/600)){
             var group=new List<Rectangle>();
             for(int x=0;x<p.Width;){
-                if(!p.Face(x,y)){x++;continue;}
-                int start=x;while(x<p.Width&&p.Face(x,y))x++;
+                int paper=p.Paper(x,y,includeDim);
+                if(paper==0){x++;continue;}
+                int start=x;while(x<p.Width&&p.Paper(x,y,includeDim)==paper)x++;
                 int w=x-start;if(w<min||w>max)continue;
                 if(p.ReplayHand&&group.Count==1&&group[0].X<p.Width*.091&&start>=p.Width*.095&&start<=p.Width*.136&&start-group[0].Right>w*.3)group.Clear();
                 if(group.Count>0) {
@@ -259,7 +269,9 @@ public partial class Vision {
                 }
                 group.Add(new Rectangle(start,y,w,1));
                 if(group.Count>14||group.Count%3==0)continue;
-                if(group.Count<10&&(group[0].X<p.Width*.095||group[0].X>p.Width*.136||w<p.Width*.043))continue;
+                if((includeDim||group.Count<10)&&(group[0].X<p.Width*.095||group[0].X>p.Width*.136||w<p.Width*.043))continue;
+                if(includeDim&&(group.Count%3!=2||group.Count>11||
+                    !group.Any(r=>p.Paper(r.X,y,true)==2)||!group.Any(r=>p.Face(r.X,y))))continue;
                 if(group[0].X>p.Width*.3||group[0].X<p.Width*.013)continue;
                 double avg=group.Average(r=>r.Width);
                 double score=group.Count*1000+avg-group.Average(r=>Math.Abs(r.Width-avg))*4;
@@ -268,13 +280,16 @@ public partial class Vision {
         }
         var faces=new List<Rectangle>();
         if(best.Count==0)return faces;
-        int top=best.Select(r=>Edge(p,r,-1)).OrderBy(v=>v).ElementAt(best.Count/2);
-        int bottom=best.Select(r=>Edge(p,r,1)).OrderBy(v=>v).ElementAt(best.Count/2);
+        // A shaded tile's border has nearly the same luminance as its paper.
+        // Only bright faces supply the vertical baseline and hover offsets.
+        var anchors=includeDim?best.Where(r=>p.Face(r.X,r.Y)).ToList():best;
+        int top=anchors.Select(r=>Edge(p,r,-1)).OrderBy(v=>v).ElementAt(anchors.Count/2);
+        int bottom=anchors.Select(r=>Edge(p,r,1)).OrderBy(v=>v).ElementAt(anchors.Count/2);
         foreach(var r in best){
             int h=bottom-top+1;
             if(h<r.Width*1.17||h>r.Width*1.8)return new List<Rectangle>();
             int localTop=Edge(p,r,-1),localBottom=Edge(p,r,1);
-            bool raised=localTop<top-r.Width*.08&&top-localTop<r.Width*.46&&
+            bool raised=(!includeDim||p.Face(r.X,r.Y))&&localTop<top-r.Width*.08&&top-localTop<r.Width*.46&&
                 Math.Abs((localBottom-localTop+1)-h)<r.Width*.13;
             faces.Add(new Rectangle(r.X,raised?localTop:top,r.Width,raised?localBottom-localTop+1:h));
         }
@@ -293,7 +308,7 @@ public partial class Vision {
     }
     // Use the aligned bottom edges of two upright faces and one called
     // (sideways) face. A short hand alone is not evidence of a meld.
-    TileGroup ReadGroup(Bitmap b,Pixels p,Rectangle hand,int right,int tolerance){
+    TileGroup ReadGroup(Bitmap b,Pixels p,Rectangle hand,int right,int tolerance,List<Surface> support=null){
         int w=hand.Width;
         var best=new Dictionary<int,List<Rectangle>>();var quality=new Dictionary<int,double>();
         for(int y=hand.Bottom-(int)(w*.77);y<hand.Bottom-(int)(w*.38);y++){
@@ -330,6 +345,19 @@ public partial class Vision {
                 foreach(int dx in new[]{1,-1}){
                     var offset=r;offset.Offset(dx,0);var alt=ReadFlat(b,offset,h,side);
                     if(alt.Accepted&&alt.Id==t.Id){t=alt;break;}
+                }
+            }
+            // At small scales a one-pixel edge can make a rank ambiguous.
+            // Corroborate it with the independent contour crop of this same
+            // face. Never substitute a different tile or infer a missing one.
+            if(support!=null&&!t.Accepted&&t.Error<.14&&count==3){
+                var same=support.Where(s=>!s.Back&&(s.Box.Width>s.Box.Height*1.36)==side&&
+                    Math.Abs(s.Box.Bottom-1-r.Y)<w*.12&&Math.Abs(s.Box.Height-h)<w*.15&&
+                    Math.Abs(s.Box.Left+s.Box.Width*.5-(r.Left+r.Width*.5-.115*h))<w*.15).ToList();
+                if(same.Count==1){
+                    var other=SurfaceTile(p,same[0],side?RotateFlipType.Rotate90FlipNone:RotateFlipType.RotateNoneFlipNone,true);
+                    if(other.Accepted&&other.Id!=t.Id)break;
+                    if(other.Accepted)t=other;
                 }
             }
             if(!t.Accepted){
@@ -388,7 +416,8 @@ public partial class Vision {
         if(row.Count==0)return;
         int expected=(14-row.Count)/3;
         if(expected<=0||expected>4||row[0].X<p.Width*.08||row[0].X>p.Width*.15)return;
-        ReadVisibleGroups(b,p,f,row);
+        List<Surface> baseline;
+        ReadVisibleGroups(b,p,f,row,out baseline);
         // Blank upright and sideways faces can pick up a dark edge when a
         // baseline crop is resized. Their measured face silhouettes are stronger evidence.
         if(f.Groups.Any(g=>g.Ids.All(id=>id==31)))return;
@@ -396,6 +425,11 @@ public partial class Vision {
         var groups=new List<TileGroup>();
         for(int i=0;i<expected;i++){
             var group=ReadGroup(b,p,row[0],right,tolerance);
+            if(group==null&&!f.Replay&&f.Groups.Count==0){
+                var anchor=row[0];
+                anchor.Y=row.Select(r=>r.Bottom).OrderBy(y=>y).ElementAt(row.Count/2)-anchor.Height;
+                group=ReadGroup(b,p,anchor,right,tolerance,baseline);
+            }
             if(group==null)return;
             groups.Add(group);right=group.Left-(int)(w*.14);tolerance=(int)(w*.34);
         }
@@ -574,6 +608,30 @@ public partial class Vision {
             }
         }
     }
+    // A kuikae restriction may dim even the very first or last slot. A
+    // bright-only prefix of 10/7/4/1 tiles can itself look like a valid wait.
+    // Reconstruct strictly from this capture, including after a reset.
+    Frame ReadDimCall(Bitmap b,Pixels pixels,Frame original){
+        var row=FindRow(pixels,true);
+        if(row.Count==0)return original;
+        if(original.Valid&&row.Count!=original.Row.Count+1)return original;
+        var candidate=new Frame();
+        for(int i=0;i<row.Count;i++){
+            var r=row[i];
+            if(i>0&&r.Left-row[i-1].Right>=r.Width*.15)return original;
+            var tile=CurrentFace(b,pixels,r,true);
+            if(tile==null||!tile.Accepted)return original;
+            candidate.Row.Add(tile);
+        }
+        if(!candidate.Row.Any(t=>t.Disabled)||candidate.Row.All(t=>t.Disabled))return original;
+        if(original.Valid&&(!candidate.Row.Last().Disabled||
+            !candidate.Ids.Take(original.Row.Count).SequenceEqual(original.Ids)))return original;
+        ReadGroups(b,pixels,candidate,row);
+        if(!candidate.Valid||candidate.Waiting||candidate.Groups.Last().Ids.Length!=3)return original;
+        if(original.Valid&&(!candidate.Meld.SequenceEqual(original.Meld)||
+            !candidate.Groups.Select(g=>g.Called).SequenceEqual(original.Groups.Select(g=>g.Called))))return original;
+        return candidate;
+    }
     public Frame Read(Bitmap b) {
         var f=new Frame();if(b.Width<380||b.Height<210)return f;
         var pixels=new Pixels(b);f.Replay=HasReplayBar(pixels);
@@ -593,7 +651,8 @@ public partial class Vision {
             if(shorter.Valid&&(shorter.Waiting||shorter.Groups.Count>0)){f.Row=shorter.Row;row.RemoveAt(0);}
         }
         ReadGroups(b,pixels,f,row);
-        if(row.Count>0){
+        if(!f.Replay&&(!f.Valid||f.Waiting&&f.Open>0))f=ReadDimCall(b,pixels,f);
+        if(f.Row.Count>0){
             var view=ButtonReader.Viewport(b.Size);var sideways=new bool[4];
             f.Rivers=ReadRivers(b,pixels,sideways,f.UnreadRiverPlaces);
             f.OpponentGroups=ReadOpponents(b,pixels);
