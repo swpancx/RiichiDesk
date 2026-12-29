@@ -11,7 +11,7 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion(RiichiDesk.Release.Version)]
 
 namespace RiichiDesk {
-internal static class Release { public const string Version="1.3.0"; }
+internal static class Release { public const string Version="1.4.0"; }
 sealed class TableHint : Form {
     public TableHint(){
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;
@@ -59,7 +59,7 @@ public class Desk : Form {
     readonly Button simulate=new Button();
     readonly ComboBox pick=new ComboBox();
     Frame current=new Frame();List<Choice> choices=new List<Choice>();
-    IntPtr target,lastOffered;DateTime nextSearch;bool running,automatic,binding,hotkey;
+    IntPtr target,lastOffered;DateTime nextSearch;bool running,automatic,binding,hotkey,switchOnly;
     string lastKey="",recentOffer="";Rectangle lastBounds;bool resetKey,interrupted,resumeAuto;
     public string LogFolder;DateTime lastSample,attachUntil;
     void Log(string s){if(LogFolder!=null)File.AppendAllText(Path.Combine(LogFolder,"session.txt"),DateTime.Now.ToString("HH:mm:ss")+" "+s+Environment.NewLine);}
@@ -73,6 +73,7 @@ public class Desk : Form {
         Text="日麻手牌助手 v"+Release.Version;BackColor=Paper;ForeColor=Ink;Font=F(10);AutoScaleMode=AutoScaleMode.None;
         ClientSize=new Size(980,680);MinimumSize=new Size(940,675);StartPosition=FormStartPosition.CenterScreen;
         var title=new Label();LabelAt(title,Text,26,17,460,45,24,true);
+        AddButton("只开自动和牌",490,22,136,delegate{Arm(true,true);},false);
         var policyLabel=new Label();LabelAt(policyLabel,"九种九牌",640,32,80,28,11,true);
         var policy=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};policy.SetBounds(726,30,184,29);
         policy.Items.AddRange(new object[]{"按起手选择","优先流局","优先做国士无双"});policy.SelectedIndex=0;Controls.Add(policy);
@@ -144,7 +145,7 @@ public class Desk : Form {
         bool reconnect=interrupted;
         tip.Hide();pilot.Reset();scenes.Reset();rivers.Reset();vision.ClearBoardCache();lastBounds=Rectangle.Empty;recentOffer="";
         ShowFrame(new Frame(),"已重置",null);status.Text=running?"已清除记牌和待执行动作，正在重新读取牌桌。":"已清除本局。选择观察窗口或自动打本场可重新连接。";
-        if(reconnect)Arm(resumeAuto);
+        if(reconnect)Arm(resumeAuto,switchOnly);
     }
     void ShowDemo(){
         Stop("");using(var b=Vision.Asset("demo.png"))ShowFrame(vision.Read(b),"示例手牌  ·  来自所附截图",b);
@@ -257,9 +258,10 @@ public class Desk : Form {
         }
         var old=strip.Image;strip.Image=view;if(old!=null)old.Dispose();
     }
-    void Arm(bool click){
+    void Arm(bool click,bool onlyWin=false){
         Stop("");hotkey=Desktop.RegisterHotKey(Handle,1,0,119);
-        if(click&&!hotkey){status.Text="F8 已被占用。请释放该快捷键，再开启自动切牌。";return;}
+        switchOnly=onlyWin;
+        if(click&&!hotkey){status.Text="F8 已被占用。请释放该快捷键，再开启自动操作。";return;}
         resetKey=Desktop.RegisterHotKey(Handle,2,0x4000,118);
         running=true;automatic=click;binding=true;pilot.Reset();lastKey=recentOffer="";simulate.Enabled=pick.Enabled=false;
         nextSearch=DateTime.MinValue;timer.Interval=200;status.Text="正在查找雀魂窗口…";timer.Start();
@@ -321,15 +323,18 @@ public class Desk : Form {
                     lastSample=DateTime.Now;
                     Log("画面 "+f.Row.Count+" 张 / "+(f.Valid?"已识别":"待识别")+" / "+string.Join(",",f.Buttons.Select(h=>Hit.Name(h.Kind))));
                 }
-                string origin=automatic?"自动打本场":"观察窗口";
+                string origin=switchOnly?"只开自动和牌":automatic?"自动打本场":"观察窗口";
+                if(switchOnly&&f.Buttons.Any(h=>h.Kind==Command.Finish)){Stop("本场结束，请手动确认。");return;}
                 if(f.Buttons.Any(h=>h.Kind==Command.Ended)){Stop("雀魂提示之前的对局已结束。");return;}
                 pilot.Observe(f);
                 if(!result&&(f.Replay!=current.Replay||(f.Valid?f.AnalysisKey!=lastKey:changed)))ShowFrame(f,origin,b);
                 if(f.Replay&&automatic){Stop("检测到牌谱回放，自动切牌已停止。");return;}
-                var move=pilot.Plan(b,vision,f);
+                var move=automatic?pilot.PlanAutomatic(b,vision,f,switchOnly):pilot.Plan(b,vision,f);
+                if(automatic&&pilot.AutoWinStatus!="")origin+="  ·  "+pilot.AutoWinStatus;
                 string prompt=DescribeOffer(f,move,pilot);tip.Display(bounds,prompt);
                 if(prompt!="")recentOffer=prompt;
                 string action=move!=null?(move.Kind==Command.Discard?"切牌":Hit.Name(move.Kind)):
+                    switchOnly?(pilot.AutoWinStatus==""?"等待开局并识别左侧「和」":"其他操作由你完成"):
                     f.Valid&&f.Waiting?"手牌已读，等待摸牌或鸣牌提示":"等待读到稳定的操作或手牌";
                 if(!automatic||!pilot.Ready(move,f,true)){
                     status.Text=origin+"  ·  "+(prompt!=""?prompt:action)+"     F8 停止";return;
@@ -340,7 +345,8 @@ public class Desk : Form {
                 using(var check=Desktop.Capture(bounds)){
                     Frame fresh=pilot.Repair(check,vision,ReadTable(check));
                     rivers.Project(fresh);
-                    var verify=pilot.Plan(check,vision,fresh);
+                    var verify=pilot.PlanAutomatic(check,vision,fresh,switchOnly);
+                    if(switchOnly&&(verify==null||verify.Kind!=Command.EnableWin))return;
                     if(verify==null||verify.Key!=move.Key||!move.Area.Contains(verify.Area.X+verify.Area.Width/2,verify.Area.Y+verify.Area.Height/2)){
                         if(prompt!="")tip.Display(bounds,"画面已变化，请确认当前选项");return;
                     }

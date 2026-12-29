@@ -24,6 +24,14 @@ public class TablePilot {
     List<CallLine> lines=new List<CallLine>();
     string cachedChoices="";List<Choice> ranked=new List<Choice>();
     bool tableSeen,discardLocked,declared,won;
+    bool autoWinSent,autoWinConfirmed;
+    int[] previousAutoHand;
+    public string AutoWinStatus {get{return autoWinConfirmed?"自动和牌已亮起":autoWinSent?"请确认左侧「和」已亮起":"";}}
+    void ResetAutoWin(){autoWinSent=autoWinConfirmed=false;previousAutoHand=null;}
+    static bool EarlyTable(Frame f){
+        return f.Valid&&!f.Replay&&f.Open==0&&f.EstimatedWall>=62&&f.EstimatedWall<=70
+            &&f.Rivers.Count+f.PastRiver.Length<=7;
+    }
     string chosenPair="";DateTime pairRetryAt;bool pairRetried;int pairObservations;
     string passedReachHand="";
     int[] lastHand=new int[0],commitHand=new int[0];
@@ -35,7 +43,7 @@ public class TablePilot {
     public string Hint {get;private set;}
     public bool NeedsManual {get{return lastOffer!=null&&retried;}}
     public TablePilot(Strategy s){strategy=s;}
-    public void Reset(){orphanOpening=null;beforeCall=null;riichiHand=null;declared=false;won=false;tableSeen=false;discardLocked=false;chosenPair="";
+    public void Reset(){ResetAutoWin();orphanOpening=null;beforeCall=null;riichiHand=null;declared=false;won=false;tableSeen=false;discardLocked=false;chosenPair="";
         passedReachHand="";lastHand=commitHand=new int[0];resultColors=null;lastWaiting=null;previousRiver=null;offered=-1;observedOpen=0;lastOffer=null;
         waitFrames=stable=settling=0;stableKey=lastSent=cachedChoices=waitingKey="";lines=new List<CallLine>();callCache.Clear();Hint="";}
     public void Moved(){stableKey=chosenPair=passedReachHand="";stable=0;beforeCall=riichiHand=lastWaiting=null;previousRiver=null;offered=-1;lastOffer=null;}
@@ -48,6 +56,14 @@ public class TablePilot {
         f.KokushiRoute=same;
     }
     public void Observe(Frame f){
+        if(f.Buttons.Any(h=>h.Kind==Command.Round||h.Kind==Command.Finish||h.Kind==Command.Ended))ResetAutoWin();
+        else if(f.Valid&&!f.Replay){
+            var hand=Tiles.Counts(f.Ids.Concat(f.Meld));
+            // A new deal can arrive without an observed result dialog, including a repeat deal.
+            if(previousAutoHand!=null&&EarlyTable(f)&&hand.Zip(previousAutoHand,(a,b)=>Math.Max(0,a-b)).Sum()>=5)
+                ResetAutoWin();
+            previousAutoHand=hand;
+        }
         if(chosenPair!="")pairObservations++;
         ProjectOrphans(f);
         if(f.Valid&&(f.Waiting||passedReachHand!=f.Signature))passedReachHand="";
@@ -327,6 +343,21 @@ public class TablePilot {
         }
         return true;
     }
+    public Move PlanAutomatic(Bitmap b,Vision vision,Frame f,bool switchOnly=false){
+        Hint="";
+        // Read the sidebar directly, even when the table analysis was cached.
+        if(!autoWinConfirmed&&EarlyTable(f)&&f.Buttons.Count==0&&!f.PossiblePrompt
+            &&!won&&!declared&&beforeCall==null&&riichiHand==null&&chosenPair==""){
+            Rectangle area;
+            var state=AutoWinReader.Read(b,out area);
+            if(state==WinSwitch.On)autoWinConfirmed=true;
+            if(!autoWinSent&&state==WinSwitch.Off){
+                Hint="";
+                return new Move{Kind=Command.EnableWin,Area=area,State=f.Signature};
+            }
+        }
+        return switchOnly?null:Plan(b,vision,f);
+    }
     public Move Plan(Bitmap b,Vision vision,Frame f){
         Hint="";
         if(f.Replay)return null;
@@ -553,6 +584,8 @@ public class TablePilot {
         return colors.ToArray();
     }
     public void Sent(Move m,Frame f,Bitmap b){
+        // Never retry a toggle or change the pending discard / offer state.
+        if(m.Kind==Command.EnableWin){autoWinSent=true;stable=0;stableKey="";return;}
         if(m.Retry){if(m.Kind==Command.Pair)pairRetried=true;else retried=true;stable=0;stableKey="";return;}
         lastOffer=null;
         if(f.Valid&&m.Kind<=Command.Pass){
@@ -572,6 +605,7 @@ public class TablePilot {
             case Command.Kan:discardLocked=false;break;
             case Command.Ron:case Command.Tsumo:won=true;commitHand=lastHand;break;
             case Command.Round:case Command.Finish:
+                ResetAutoWin();
                 orphanOpening=null;lastWaiting=null;previousRiver=null;offered=-1;observedOpen=0;
                 resultColors=PanelColors(b);resultTime=DateTime.UtcNow;
                 beforeCall=riichiHand=null;won=declared=discardLocked=false;cachedChoices=passedReachHand="";break;

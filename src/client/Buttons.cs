@@ -7,13 +7,53 @@ using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace RiichiDesk {
-public enum Command { Ron, Tsumo, Riichi, Kan, Pon, Chi, Abort, Pass, Round, Finish, Pair, Discard, Resume, Ended }
+public enum Command { Ron, Tsumo, Riichi, Kan, Pon, Chi, Abort, Pass, Round, Finish, Pair, Discard, Resume, Ended, EnableWin }
 public class Hit {
     public Command Kind;
     public Rectangle Area;
     public double Error;public bool ContrastRecovered;
     public string Key {get{return Kind+"@"+(Area.X+Area.Width/2)/8+","+(Area.Y+Area.Height/2)/8;}}
-    public static string Name(Command c){return new[]{"和","自摸","立直","杠","碰","吃","九种九牌流局","跳过","局间确认","终局确认","选择组合","切牌","我回了","之前的对局已结束"}[(int)c];}
+    public static string Name(Command c){return new[]{"和","自摸","立直","杠","碰","吃","九种九牌流局","跳过","局间确认","终局确认","选择组合","切牌","我回了","之前的对局已结束","开启自动和牌"}[(int)c];}
+}
+public enum WinSwitch { Unknown, Off, On }
+public static class AutoWinReader {
+    // Binary silhouette of the sidebar 和 at two-pixel spacing in a 1920x1080 view.
+    static readonly int[] rows={0,0,0x200,0x780,0xfe0,0x1c0,0xc0,0x1c0,0x1f07c0,
+        0x3fdff0,0x3ff9fc,0x3ff9fe,0x1e39fc,0x1e3fe0,0xe3fe0,0x1ff1f0,0xff1f0,
+        0x7f1f8,0xcc,0x1c0,0x1c0,0x1c0,0xc0,0xc0,0,0};
+    public static WinSwitch Read(Bitmap b,out Rectangle area){
+        area=Rectangle.Empty;
+        var v=ButtonReader.Viewport(b.Size);
+        if(v.Width<640)return WinSwitch.Unknown;
+        double s=v.Width/1920.0;
+        var grid=new byte[40,46];
+        for(int y=0;y<46;y++)for(int x=0;x<40;x++){
+            Color c=b.GetPixel(v.Left+(int)((3+2*x)*s),v.Top+(int)((566+2*y)*s));
+            if(c.G>=82&&c.G>c.R+32&&c.G>c.B+25)grid[x,y]=2;
+            else if(c.G>=76&&c.G<=175&&c.B>=c.G+10&&c.B<=212&&c.G>=c.R+5)grid[x,y]=1;
+            else if(Math.Max(c.G,Math.Max(c.R,c.B))>=118)grid[x,y]=3;
+        }
+        double best=.79;var result=WinSwitch.Unknown;
+        for(int j=0;j<=20;j++)for(int i=0;i<=16;i++){
+            int expected=0,ink=0,off=0,on=0,green=0;
+            for(int y=0;y<26;y++)for(int x=0;x<24;x++){
+                int color=grid[x+i,y+j];
+                if(color!=0)ink++;
+                if(color==2)green++;
+                if((rows[y]&(1<<x))==0)continue;
+                expected++;
+                if(color==1)off++;
+                if(color==2)on++;
+            }
+            double score=2.0*Math.Max(on,off)/(expected+ink);
+            if(score<=best||off>on&&green!=0)continue;
+            best=score;result=on>off?WinSwitch.On:WinSwitch.Off;
+            int cx=v.Left+(int)((26+2*i)*s),cy=v.Top+(int)((591+2*j)*s);
+            int r=(int)(15*s);
+            area=new Rectangle(cx-r,cy-r,2*r,2*r);
+        }
+        return result;
+    }
 }
 public class ButtonReader {
     const int W=640,H=360;
